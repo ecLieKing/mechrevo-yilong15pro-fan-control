@@ -241,6 +241,7 @@ class FanGUI:
         self._tray_ok = False
         self._show_event = threading.Event()
         self._tray_exit_event = threading.Event()
+        self._autostart_guard_done = False
 
         self._build()
         self._init_autostart_var()
@@ -643,27 +644,52 @@ class FanGUI:
         self._send(("set_setting", "auto_reapply", bool(self.var_auto.get())))
 
     def _on_typec_setting(self):
-        self._send(("set_setting", "only_type_c", bool(self.var_typec.get())))
+        want = bool(self.var_typec.get())
+        if want and not self.var_autostart.get():
+            self._enable_autostart("为在重启后继续执行 Type-C 限定，")
+        self._send(("set_setting", "only_type_c", want))
 
     def _on_tray_setting(self):
         self._send(("set_setting", "minimize_to_tray", bool(self.var_bg.get())))
 
-    def _on_autostart_setting(self):
-        want = bool(self.var_autostart.get())
-        ok, message = autostart_set(want)
+    def _enable_autostart(self, reason: str = "") -> bool:
+        """Turn on logon autostart and keep hidden tray mode usable."""
+        ok, message = autostart_set(True)
         now = time.strftime("%H:%M:%S")
         if not ok:
-            self.var_autostart.set(not want)
+            self.var_autostart.set(False)
             self._append_log(now, "error", f"设置开机自启动失败：{message}")
+            return False
+        self.var_autostart.set(True)
+        prefix = reason or "已"
+        self._append_log(now, "info", f"{prefix}开启登录后静默自启动：{message}")
+        if not self.var_bg.get():
+            self.var_bg.set(True)
+            self._send(("set_setting", "minimize_to_tray", True))
+            self._append_log(now, "info", "已同时开启“关闭窗口后最小化到托盘”。")
+        return True
+
+    def _on_autostart_setting(self):
+        want = bool(self.var_autostart.get())
+        now = time.strftime("%H:%M:%S")
+        if not want and bool(self.var_typec.get()):
+            self.var_autostart.set(True)
+            self._append_log(
+                now, "warn",
+                "“仅在 Type-C 供电时生效”已开启：必须保留登录后静默自启动，"
+                "重启后才能在 Type-C 下自动应用、在圆口/电池下自动恢复。"
+                "如需关闭自启动，请先取消 Type-C 限定。",
+            )
             return
         if want:
-            self._append_log(now, "info", f"已开启开机静默自启动：{message}")
-            if not self.var_bg.get():
-                self.var_bg.set(True)
-                self._send(("set_setting", "minimize_to_tray", True))
-                self._append_log(now, "info", "已同时开启“关闭主窗口时最小化到托盘”。")
-        else:
-            self._append_log(now, "info", "已关闭开机静默自启动。")
+            self._enable_autostart()
+            return
+        ok, message = autostart_set(False)
+        if not ok:
+            self.var_autostart.set(True)
+            self._append_log(now, "error", f"设置开机自启动失败：{message}")
+            return
+        self._append_log(now, "info", "已关闭登录后静默自启动。")
 
     # ------------------------------------------------------------ ui updates
 
@@ -773,6 +799,13 @@ class FanGUI:
             val = bool(s.get(key))
             if bool(var.get()) != val:
                 var.set(val)
+
+        # A reboot can only enforce the Type-C gate if the app starts again.
+        # Migrate old configurations where only_type_c was on but autostart off.
+        if gate_on and not self._autostart_guard_done:
+            self._autostart_guard_done = True
+            if not self.var_autostart.get():
+                self._enable_autostart("检测到 Type-C 限定已开启，")
 
         if not self._slider_ready:
             pct = des.get("manual_pct") if des.get("manual_pct") is not None else s.get("last_percent", 80)

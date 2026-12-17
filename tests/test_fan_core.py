@@ -125,6 +125,47 @@ class TypeCGateTests(unittest.TestCase):
             mock.call(2.0, with_table=True),
         ])
 
+    def test_normal_exit_restore_keeps_remembered_speed(self):
+        class FakeConn:
+            closed = False
+            def close(self):
+                self.closed = True
+
+        conn = FakeConn()
+        self.engine.c = conn
+        self.engine._monitor_changed = False
+        self.engine._restore_for_exit = mock.MagicMock()
+        self.engine._shutdown_session()
+        self.engine._restore_for_exit.assert_called_once_with()
+        self.assertEqual(self.engine.state["desired"]["manual_pct"], 80)
+        self.assertTrue(conn.closed)
+
+    def test_pause_recovers_half_written_override_without_losing_backup(self):
+        backup = {"CPU": [30] * 16, "GPU": [35] * 16}
+        self.engine.state["tables"] = {
+            "M1T1": {
+                "backup": {**backup, "saved_at": "2026-12-17 20:00:00", "FanControlRespective": False},
+                "manual": 80,
+            }
+        }
+        partial = {"CPU": [80] * 16, "GPU": [35] * 16}
+        status = self.status("M1T1")
+        table = {
+            "Name": "M1T1",
+            "FanControlRespective": True,
+            "CPU": [{"Duty": v} for v in partial["CPU"]],
+            "GPU": [{"Duty": v} for v in partial["GPU"]],
+        }
+        self.engine._write_curve_only = mock.MagicMock()
+        self.engine._set_respective = mock.MagicMock()
+        with mock.patch.object(self.engine, "_request_fresh", return_value=(status, table, True)):
+            self.engine._restore_manual_overrides(keep_backups=True, prefix="暂停")
+        self.engine._write_curve_only.assert_called_once_with("M1T1", backup)
+        rec = self.engine.state["tables"]["M1T1"]
+        self.assertNotIn("manual", rec)
+        self.assertEqual(rec["backup"]["CPU"], backup["CPU"])
+        self.assertEqual(rec["backup"]["GPU"], backup["GPU"])
+
 
 if __name__ == "__main__":
     unittest.main()

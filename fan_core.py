@@ -131,6 +131,16 @@ def _same_curve(a, b) -> bool:
     )
 
 
+def _partially_flat_curve(curve, pct: int) -> bool:
+    """True when only one fan table is flat at pct (interrupted own write)."""
+    if not isinstance(curve, dict) or curve.get("CPU") is None or curve.get("GPU") is None:
+        return False
+    flat = _flat_curve(pct)
+    cpu_flat = curve.get("CPU") == flat["CPU"]
+    gpu_flat = curve.get("GPU") == flat["GPU"]
+    return cpu_flat != gpu_flat
+
+
 def _make_backup(curve, respective=None) -> dict:
     out = {
         "CPU": list(curve["CPU"]),
@@ -938,10 +948,14 @@ class FanEngine(threading.Thread):
         if not (
             rec.get("backup")
             and man_old is not None
-            and _same_curve(curve, _flat_curve(man_old))
+            and (
+                _same_curve(curve, _flat_curve(man_old))
+                or _partially_flat_curve(curve, man_old)
+            )
         ):
             # First time for this table, or somebody else changed the curve
             # since our last override: that current curve is the new baseline.
+            # A half-written own override after a forced reboot keeps the old backup.
             rec["backup"] = _make_backup(curve, cur_resp)
 
         if _sbool(st.get("FanBoostEnable")):
@@ -1213,7 +1227,10 @@ class FanEngine(threading.Thread):
             if (
                 bak is not None
                 and active_curve is not None
-                and _same_curve(active_curve, _flat_curve(int(rec["manual"])))
+                and (
+                    _same_curve(active_curve, _flat_curve(int(rec["manual"])))
+                    or _partially_flat_curve(active_curve, int(rec["manual"]))
+                )
             ):
                 final_active = bak
                 active_pop_after = True

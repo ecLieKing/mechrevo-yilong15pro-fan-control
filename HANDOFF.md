@@ -60,6 +60,14 @@ fan_ctl.py
 
 开启 `only_type_c` 时还有一条独立规则：记住的 `desired.manual_pct` 属于供电策略，不绑定某一张风扇表。启动、重启或 Type-C 重新接入时，自动应用到当前活动表；切到圆口或电池时走 `_pause_overrides()` 恢复备份曲线，并保留目标转速。切到 DC 往往同时触发电源类型变化和风扇表变化，`_evaluate()` 在非 Type-C 状态下不得因 `auto_reapply=False` 清掉 `desired.manual_pct`。显式恢复曲线才会清除该目标。对应回归测试在 `tests/test_fan_core.py`。
 
+关闭与重启约束：
+
+- 默认关闭窗口仅隐藏到托盘，不退出引擎；只有关闭“最小化到托盘”或托盘菜单退出才走 `_shutdown_session()`。
+- 正常退出且 `restore_on_exit=True` 会还原硬件，但不清除 `desired.manual_pct`；下次启动在 Type-C 下仍可自动应用。
+- 未退出直接重启时不挂关机钩子、不做关机前 EC 写入；依赖每次操作后的原子状态保存和启动时对账。
+- `only_type_c` 与登录自启动绑定：开启 Type-C 限定时自动启用自启动，限定开启期间禁止关闭自启动；旧配置启动后会自动补齐。否则重启后无人执行门控，OEM JSON 中的固定曲线可能留在圆口/电池模式。
+- 强制重启可能中断 CPU/GPU 两次曲线写入。`_partially_flat_curve()` 识别“一边已压平、一边仍是原曲线”的半写入状态，保留原备份，不把残缺曲线覆盖成新基准。
+
 ## Type-C 门控
 
 `only_type_c=True` 是项目默认行为。当前判定组合：
