@@ -1,12 +1,32 @@
-# Mechrevo Fan Control
+# 机械革命翼龙 15 Pro Type-C 风扇控制（GM5HG7A）
 
-面向**机械革命双线三模机型**的 Windows 风扇控制工具，旨在解决 **Type-C 供电时风扇调度过于保守，导致电脑卡顿**的问题。
+面向**机械革命双线三模机型**的 Windows 风扇控制工具，旨在解决 **Type-C（USB-C PD）供电时风扇调度过于保守，导致电脑卡顿、掉帧**的问题。
 
 仅在**机械革命翼龙 15 Pro（GM5HG7A）+ 机械革命电竞控制台 5.17.51.15**上测试过。其他机型、BIOS、EC 或控制台版本不保证可用，请勿直接套用。
 
 程序通过原厂 `GCUService` 的本机接口控制风扇，不直接读写 EC，不需要管理员权限。它不会解除 Type-C 供电的功耗限制。
 
-![程序界面](assets/gui.png)
+![机械革命翼龙 15 Pro Type-C 风扇控制界面](assets/gui.png)
+
+## 什么时候适用
+
+- 翼龙 15 Pro 用 Type-C / USB-C PD 充电时明显卡顿、掉帧，玩游戏或高负载时尤其严重；
+- 用原装 240W 圆口正常，换成 100W PD 后性能和流畅度明显下降；
+- 怀疑 Type-C 下风扇调度过于保守，想在当前性能模式下固定风扇转速或开启原厂强冷；
+- 希望只在 Type-C 供电时修改风扇，切回圆口或电池后自动恢复原厂曲线。
+
+它只调整风扇调度，不提升 Type-C 供电功率。如果卡顿不是风扇调度引起的，这个工具不能解决。
+
+## 支持范围
+
+| 项目 | 说明 |
+|---|---|
+| 适用机型 | 机械革命双线三模机型 |
+| 实测机型 | 翼龙 15 Pro（MECHREVO Yilong 15 Pro） |
+| 板号 | GM5HG7A |
+| 控制台 | 机械革命电竞控制台 5.17.51.15（唯一测试版本） |
+| 测试基线 | BIOS N.1.08MRO16，EC 1.15 |
+| 供电 | 圆口 240W / Type-C PD / 电池；默认仅在 Type-C 下干预 |
 
 ## 使用
 
@@ -44,6 +64,14 @@ python -m pip install pyinstaller
 ```
 
 生成的 `MechrevoFanGUI.exe` 位于项目根目录。exe、原始 ACPI 表和本机逆向分析产物不会提交到仓库。
+
+## 常见检索词
+
+机械革命 翼龙15Pro 风扇控制、翼龙 15 Pro Type-C 供电卡顿、USB-C PD 掉帧、100W PD 玩游戏卡、风扇调度保守、风扇转速低、FAN_BOOST 强冷、GM5HG7A 风扇曲线、双线三模、GCUService、电竞控制台 5.17.51.15、MECHREVO Yilong 15 Pro fan control。
+
+## English
+
+Windows fan control utility for the MECHREVO Yilong 15 Pro (GM5HG7A), intended for MECHREVO dual-line, triple-mode laptops. It addresses stuttering and frame drops on Type-C / USB-C PD power caused by overly conservative fan scheduling. Tested only with MECHREVO Control Center 5.17.51.15. It controls fans through the OEM `GCUService` local interface and does not bypass the Type-C power limit.
 
 ## 文档
 
