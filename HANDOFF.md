@@ -2,7 +2,7 @@
 
 ## 项目范围
 
-这个项目解决一个具体问题：机械革命双线三模机型在 Type-C 供电时风扇调度过于保守，容易造成卡顿。工具通过原厂控制服务调整风扇曲线，不解除 Type-C 的功耗限制。
+这个项目解决一个具体问题：机械革命双显三模机型在 Type-C 供电时风扇调度过于保守，容易造成卡顿。工具通过原厂控制服务调整风扇曲线，不解除 Type-C 的功耗限制。
 
 已验证环境只有一套：机械革命翼龙 15 Pro（GM5HG7A）、机械革命电竞控制台 5.17.51.15。接手新机型或新控制台版本时，不要假设寄存器、风扇表结构或 Action 行为完全一致。
 
@@ -55,6 +55,8 @@ fan_ctl.py
 6. 控制台或其他程序改曲线。
 
 默认策略是“让位”：外部程序改变曲线后，本工具不自动覆盖。`auto_reapply` 必须由用户显式开启。
+
+开启 `only_type_c` 时还有一条独立规则：记住的 `desired.manual_pct` 属于供电策略，不绑定某一张风扇表。启动、重启或 Type-C 重新接入时，自动应用到当前活动表；切到圆口或电池时走 `_pause_overrides()` 恢复备份曲线，并保留目标转速。切到 DC 往往同时触发电源类型变化和风扇表变化，`_evaluate()` 在非 Type-C 状态下不得因 `auto_reapply=False` 清掉 `desired.manual_pct`。显式恢复曲线才会清除该目标。对应回归测试在 `tests/test_fan_core.py`。
 
 ## Type-C 门控
 
@@ -111,6 +113,7 @@ python -m pip install pyinstaller
 
 ```powershell
 python -m py_compile fan_core.py fan_ctl.py fan_gui.py fan_tray.py tools\acpi\aml_ns.py tools\acpi\aml_report.py
+python -m unittest discover -s tests -v
 .\build_fan_gui.ps1
 git status --short
 git diff --check

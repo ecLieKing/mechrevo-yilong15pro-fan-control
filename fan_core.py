@@ -984,6 +984,23 @@ class FanEngine(threading.Thread):
 
         des = self.state["desired"]
         pct = des.get("manual_pct")
+        # With the Type-C gate enabled, the last fixed speed is a power-mode
+        # setting rather than a property of one table. After a reboot or when
+        # Type-C returns, re-apply it to whichever table is active now.
+        if (
+            pct is not None
+            and gate_on
+            and kind == "type_c"
+            and source in ("connect", "power", "gate-on")
+        ):
+            old_table = des.get("table")
+            if old_table != name:
+                des["table"] = name
+                save_state(self.state, self.state_path)
+                if old_table:
+                    self._log(
+                        f"恢复上次固定转速 {pct}%：风扇表由 {old_table} 切换为当前 {name}。"
+                    )
         curve = _curve_duties(tb) if tb and tb.get("Name") == name else None
         rec = self.state["tables"].get(name) or {}
         if pct is not None and des.get("table") == name:
@@ -1254,7 +1271,14 @@ class FanEngine(threading.Thread):
             des = self.state["desired"]
             auto = bool(self.state["settings"].get("auto_reapply"))
             if des.get("manual_pct") is not None:
-                if auto:
+                if gate_on and not allowed:
+                    # Leaving Type-C changes the table (AC -> DC). Keep the
+                    # remembered speed pending so the pause/restore path can
+                    # return to the OEM/custom curve now and re-apply later.
+                    if des.get("table") != name:
+                        des["table"] = name
+                        save_state(self.state, self.state_path)
+                elif auto:
                     des["table"] = name
                     save_state(self.state, self.state_path)
                     self._log(f"按“自动重新固定”设置，将在新风扇表 {name} 上重新应用 {des['manual_pct']}%。")

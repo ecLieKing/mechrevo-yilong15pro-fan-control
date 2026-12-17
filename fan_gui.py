@@ -295,19 +295,6 @@ class FanGUI:
             disabledforeground="#4f5b68",
         )
 
-    def _metric(self, parent, caption, unit):
-        cell = tk.Frame(parent, bg=CARD)
-        cell.pack(side="left", expand=True, fill="x")
-        tk.Label(cell, text=caption, font=self.f_sub, bg=CARD, fg=MUTED).pack(anchor="w")
-        row = tk.Frame(cell, bg=CARD)
-        row.pack(anchor="w")
-        val = tk.Label(row, text="—", font=self.f_value, bg=CARD, fg=TEXT)
-        val.pack(side="left")
-        tk.Label(
-            row, text=unit, font=self.f_sub, bg=CARD, fg=MUTED
-        ).pack(side="left", anchor="s", pady=(0, self._sp(4)), padx=(self._sp(3), 0))
-        return val
-
     def _build(self):
         root = self.root
         root.title(APP_TITLE)
@@ -340,10 +327,9 @@ class FanGUI:
             pass
 
         main = tk.Frame(root, bg=BG)
-        main.pack(fill="both", expand=True, padx=self._sp(18), pady=self._sp(10))
+        main.pack(fill="both", expand=True, padx=self._sp(16), pady=self._sp(8))
 
-        # Header: product and connection state stay visible without competing
-        # with the live fan state below.
+        # Compact header: product, scope and connection state share one row.
         header = tk.Frame(main, bg=BG)
         header.pack(fill="x")
         brand = tk.Frame(header, bg=BG)
@@ -352,40 +338,48 @@ class FanGUI:
         tk.Label(
             brand, text="MECHREVO  /  FAN CONTROL", font=self.f_sub,
             bg=BG, fg=ACCENT,
-        ).pack(side="left", padx=(self._sp(12), 0), pady=(self._sp(7), 0))
+        ).pack(side="left", padx=(self._sp(10), 0), pady=(self._sp(6), 0))
+        tk.Label(
+            brand,
+            text="翼龙 15 Pro · 双显三模机型  /  Type-C 供电保守风扇调度",
+            font=self.f_sub, bg=BG, fg=MUTED,
+        ).pack(side="left", padx=(self._sp(14), 0), pady=(self._sp(6), 0))
         self.conn_lbl = tk.Label(
             header, text="●  连接中…", font=self.f_body, bg=CARD, fg=MUTED,
-            padx=self._sp(10), pady=self._sp(5),
+            padx=self._sp(9), pady=self._sp(3),
         )
-        self.conn_lbl.pack(side="right", pady=self._sp(12))
-        tk.Label(
-            main,
-            text="翼龙 15 Pro · 双线三模机型  /  改善 Type-C 供电下的保守风扇调度",
-            font=self.f_body, bg=BG, fg=MUTED, anchor="w",
-        ).pack(fill="x", pady=(self._sp(1), self._sp(8)))
+        self.conn_lbl.pack(side="right")
 
-        # Live state and four primary metrics.
+        # Single compact state strip: fan mode on the left, CPU temperature on
+        # the right. Extra temperatures are intentionally not shown.
         status_card = self._card(main)
-        status_card.pack(fill="x")
+        status_card.pack(fill="x", pady=(self._sp(6), 0))
         status = tk.Frame(status_card, bg=CARD)
-        status.pack(fill="x", padx=self._sp(16), pady=self._sp(9))
-        state_row = tk.Frame(status, bg=CARD)
+        status.pack(fill="x", padx=self._sp(14), pady=self._sp(7))
+        status.columnconfigure(0, weight=1)
+        state_block = tk.Frame(status, bg=CARD)
+        state_block.grid(row=0, column=0, sticky="w")
+        state_row = tk.Frame(state_block, bg=CARD)
         state_row.pack(fill="x")
         self.mode_lbl = tk.Label(state_row, text="—", font=self.f_state, bg=CARD, fg=TEXT)
         self.mode_lbl.pack(side="left")
-        self.busy_lbl = tk.Label(state_row, text="", font=self.f_body, bg=CARD, fg=ACCENT)
-        self.busy_lbl.pack(side="right", pady=self._sp(5))
+        self.busy_lbl = tk.Label(state_row, text="", font=self.f_sub, bg=CARD, fg=ACCENT)
+        self.busy_lbl.pack(side="left", padx=(self._sp(10), 0), pady=self._sp(6))
         self.mode_hint = tk.Label(
-            status, text="正在读取原厂服务状态…", font=self.f_body, bg=CARD,
-            fg=MUTED, anchor="w", justify="left", wraplength=self._sp(860),
+            state_block, text="正在读取原厂服务状态…", font=self.f_sub, bg=CARD,
+            fg=MUTED, anchor="w", justify="left",
         )
-        self.mode_hint.pack(fill="x", pady=(self._sp(1), self._sp(6)))
-        metrics = tk.Frame(status, bg=CARD)
-        metrics.pack(fill="x")
-        self.m_temp = self._metric(metrics, "CPU 温度", "°C")
-        self.m_duty = self._metric(metrics, "实际占空比", "%")
-        self.m_rpm = self._metric(metrics, "CPU 风扇", "RPM")
-        self.m_load = self._metric(metrics, "CPU 负载", "%")
+        self.mode_hint.pack(fill="x", pady=(self._sp(1), 0))
+        cpu_block = tk.Frame(status, bg=CARD)
+        cpu_block.grid(row=0, column=1, sticky="e", padx=(self._sp(18), 0))
+        tk.Label(cpu_block, text="CPU 温度", font=self.f_sub, bg=CARD, fg=MUTED).pack(anchor="e")
+        cpu_row = tk.Frame(cpu_block, bg=CARD)
+        cpu_row.pack(anchor="e")
+        self.m_temp = tk.Label(cpu_row, text="—", font=self.f_value, bg=CARD, fg=TEXT)
+        self.m_temp.pack(side="left")
+        tk.Label(cpu_row, text="°C", font=self.f_sub, bg=CARD, fg=MUTED).pack(
+            side="left", anchor="s", padx=(self._sp(3), 0), pady=(0, self._sp(4)),
+        )
 
         # Main workspace: frequent controls on the left, context and preferences
         # on the right. Both columns remain usable when the window is enlarged.
@@ -554,12 +548,12 @@ class FanGUI:
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
         w = min(max(self._sp(980), root.winfo_reqwidth()), sw - self._sp(40))
-        h = min(max(self._sp(650), root.winfo_reqheight()), sh - self._sp(60))
+        h = min(max(self._sp(600), root.winfo_reqheight()), sh - self._sp(60))
         x = max(0, (sw - w) // 2)
         y = max(0, (sh - h) // 3)
         root.geometry(f"{w}x{h}+{x}+{y}")
         root.resizable(True, True)
-        root.minsize(min(self._sp(880), sw), min(self._sp(600), sh - self._sp(40)))
+        root.minsize(min(self._sp(880), sw), min(self._sp(570), sh - self._sp(40)))
 
     def _toggle_log(self):
         if self.log_wrap.winfo_ismapped():
@@ -730,9 +724,6 @@ class FanGUI:
             lbl.configure(text="—" if v is None else str(v))
 
         setv(self.m_temp, d.get("cpu_temp"))
-        setv(self.m_duty, d.get("duty"))
-        setv(self.m_rpm, d.get("rpm"))
-        setv(self.m_load, d.get("cpu_usage"))
 
         prof = st.get("ProfileName") or "—"
         table = st.get("FAN_TableName") or "—"

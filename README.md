@@ -1,6 +1,6 @@
 # 机械革命翼龙 15 Pro Type-C 风扇控制（GM5HG7A）
 
-面向**机械革命双线三模机型**的 Windows 风扇控制工具，旨在解决 **Type-C（USB-C PD）供电时风扇调度过于保守，导致电脑卡顿、掉帧**的问题。
+面向**机械革命双显三模机型**的 Windows 风扇控制工具，旨在解决 **Type-C（USB-C PD）供电时风扇调度过于保守，导致电脑卡顿、掉帧**的问题。
 
 仅在**机械革命翼龙 15 Pro（GM5HG7A）+ 机械革命电竞控制台 5.17.51.15**上测试过。其他机型、BIOS、EC 或控制台版本不保证可用，请勿直接套用。
 
@@ -21,7 +21,7 @@
 
 | 项目 | 说明 |
 |---|---|
-| 适用机型 | 机械革命双线三模机型 |
+| 适用机型 | 机械革命双显三模机型 |
 | 实测机型 | 翼龙 15 Pro（MECHREVO Yilong 15 Pro） |
 | 板号 | GM5HG7A |
 | 控制台 | 机械革命电竞控制台 5.17.51.15（唯一测试版本） |
@@ -37,10 +37,11 @@
    python fan_gui.py
    ```
 
-3. 设置目标转速，点击“应用并保持”。默认只在 Type-C 供电时干预；使用圆口或电池时恢复原曲线。
-4. 不再使用时点击“恢复原曲线”或“OEM 默认曲线”。退出程序默认也会还原。
+3. 设置目标转速，点击“应用并保持”。默认只在 Type-C 供电时干预；使用圆口或电池时恢复原厂或控制台自定义曲线。
+4. 开启“仅在 Type-C 供电时生效”后，程序或电脑重启时会在 Type-C 下自动恢复上一次固定的转速；切到圆口或电池时自动暂停并恢复原策略。
+5. 不再使用时点击“恢复原曲线”或“OEM 默认曲线”。退出程序默认也会还原。
 
-目标转速范围为 20–100%。EC 会平滑调整转速，大幅调整后等待数十秒属于正常现象。
+目标转速范围为 20–100%。EC 会平滑调整转速，大幅调整后等待数十秒属于正常现象。显式点击恢复按钮会清除已记住的固定转速。
 
 ## 命令行
 
@@ -67,11 +68,11 @@ python -m pip install pyinstaller
 
 ## 常见检索词
 
-机械革命 翼龙15Pro 风扇控制、翼龙 15 Pro Type-C 供电卡顿、USB-C PD 掉帧、100W PD 玩游戏卡、风扇调度保守、风扇转速低、FAN_BOOST 强冷、GM5HG7A 风扇曲线、双线三模、GCUService、电竞控制台 5.17.51.15、MECHREVO Yilong 15 Pro fan control。
+机械革命 翼龙15Pro 风扇控制、翼龙 15 Pro Type-C 供电卡顿、USB-C PD 掉帧、100W PD 玩游戏卡、风扇调度保守、风扇转速低、FAN_BOOST 强冷、GM5HG7A 风扇曲线、双显三模、GCUService、电竞控制台 5.17.51.15、MECHREVO Yilong 15 Pro fan control。
 
 ## English
 
-Windows fan control utility for the MECHREVO Yilong 15 Pro (GM5HG7A), intended for MECHREVO dual-line, triple-mode laptops. It addresses stuttering and frame drops on Type-C / USB-C PD power caused by overly conservative fan scheduling. Tested only with MECHREVO Control Center 5.17.51.15. It controls fans through the OEM `GCUService` local interface and does not bypass the Type-C power limit.
+Windows fan control utility for the MECHREVO Yilong 15 Pro (GM5HG7A), intended for MECHREVO dual-GPU, triple-mode laptops. It addresses stuttering and frame drops on Type-C / USB-C PD power caused by overly conservative fan scheduling. Tested only with MECHREVO Control Center 5.17.51.15. It controls fans through the OEM `GCUService` local interface and does not bypass the Type-C power limit.
 
 ## 文档
 
