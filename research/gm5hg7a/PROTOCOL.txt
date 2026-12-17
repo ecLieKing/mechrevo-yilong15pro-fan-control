@@ -1,0 +1,108 @@
+Unified GM5HG7A kernel adapter, protocol 3
+
+Source boundary
+  This module uses only the independently authored and physically validated
+  hardware capability project. It does not read or depend on the old console.
+  Firmware scope: MECHREVO / GM5HG7A / Yilong15Pro Series GM5HG7A /
+  BIOS N.1.09MRO19. Userspace additionally checks EC release, DSDT and ko hash.
+
+Root-only debugfs files
+  /sys/kernel/debug/gm5hg7a_backend/snapshot (0400, JSON)
+  /sys/kernel/debug/gm5hg7a_backend/fan_table (0400, JSON)
+  /sys/kernel/debug/gm5hg7a_backend/command (0200, requires CAP_SYS_ADMIN)
+  Loading the module reads DMI/ACPI method metadata but performs no EC writes.
+  Snapshot and fan_table read only. There are no parameters or raw write API.
+
+Commands, one unbuffered write per command
+  fan_full
+  fan CPU GPU              each integer 30..100
+  fan_auto
+  rgb R G B                 each 0..50; at least one nonzero
+  brightness 0|1|3|4
+  charge LIMIT             integer 50..100, firmware-specific platform selector
+  charge_off
+  restore
+  renew
+
+Behavior
+  A single mutex serializes reads, named writes, watchdog and all recovery.
+  Each domain's original settings are captured once and retained until that
+  domain is restored successfully. A later activation captures fresh settings.
+  fan_auto restores this session's fan baseline; other domains are retained.
+  charge_off restores charge baseline; fan and keyboard are retained.
+  restore attempts charge, keyboard, fan, performance, then shared ownership.
+  The common 0741.bit0 ownership is saved separately and retained until every
+  dependent domain has recovered. Neither charge nor keyboard changes fan
+  full-speed flags or fan tables when acquiring this ownership.
+  The module pins its reference count while dirty; an ordinary rmmod cannot
+  discard unresolved backups. Never use forced module removal.
+
+Lease and failure behavior
+  Valid writes and renew maintain one 30-second lease. Check expiry before
+  accepting queued commands: expired renew cannot revive a stale transaction.
+  The once-per-second worker restores on lease expiry, temperature >=80 C,
+  temperature read failure, ownership loss or changed charging invariants.
+  The first charge activation additionally requires CPU and GPU below70 C.
+  Automatic recovery is at most three global attempts per batch. Individual retries
+  are finite. Any failure preserves dirty/backups and blocks new operations
+  and renew. Explicit root restore may reopen an exhausted three-attempt
+  recovery budget without replacing any original backups; automatic work
+  cannot reopen it. manual_recovery_batches records these explicit requests.
+  When exhausted, retain the loaded module and evidence for operator recovery.
+  A timeout does not mean that a write never reached firmware: inspect status.
+
+Charging transaction
+  Read-only prerequisites: 074c=d5, 06e6=01, 0d41 low byte=15,
+  08eb.bit0=0, 1615 low byte=40, 1807 low byte=0. Checked on each apply and
+  while active. Platform neighbor07c4 is captured and checked.
+  Starting state: project0740=19; platform07c3=7; neighbor07c4=8; ROMID0770=ff;
+  live07b9 low7=0 with highword0, gate0742.bit2=0, stored087f word=0.
+  A changed target: platform7 -> observed gate0 -> live target -> stored target ->
+  synchronized readback -> platform4 -> observed gate1. This avoids the
+  reviewed firmware's live!=stored external-commit branch while enabled.
+  Restoration: platform7 -> independently confirmed gate0 -> live baseline ->
+  stored baseline -> six stable checks. Unknown087f high/bit7 changes are
+  never overwritten. Live07b9 firmware-owned bit7 is preserved.
+  Native byte writes are used for07c3; WMI writes only07b9/087f. Diagnostic
+  WMI addresses such as1807/1615 are read-only, never hardware write targets.
+  The path passed two actual stop/resume current cycles in the source project.
+  Protocol 2 supports a daemon-held daily lease alongside bounded experiments.
+  Reapplying the same active target checks prerequisites without rewriting it.
+  See evidence/daily-* for this revision's measured duration and current feedback;
+  finite acceptance must not be described as months of battery-life validation.
+  The platform selector is firmware-specific; the module identity checks remain.
+
+Snapshot fields
+  errno: telemetry read error; null means an individual field was unreadable.
+  dirty: any domain OR unresolved shared ownership is modified.
+  domains: fan, keyboard, charge, performance booleans.
+  ownership: dirty, saved_bit, module_pinned.
+  restore_error, last_error, restore_attempts, recovery_exhausted, lease_ms.
+  native: fixed address -> byte/null. wmi: address -> errno,value,word.
+  rpm, rgb, brightness, cpu_c, gpu_c are derived from the same native reads.
+  control_protocol:3, vendor_mode_supported:true, fan_min_percent:30, charge_daily:true, charge_limit.
+  charge_active, charge_experimental (raw experiment API retained), charge_backup, last_gate_status.
+  writes includes attempts; trace records bounded command/restore ordering.
+  fan_table: current[96], before[96] while saved, saved flag, errno.
+
+Build and offline verification
+  python3 kernel/build_module.py
+  python3 tests/kernel_faults.py
+  module-build.json records source and ko SHA256 plus kernel release.
+  Tests compile actual transaction/restore/worker functions with mock EC I/O,
+  including cross-domain restore, retained backups, expiry, failure budgets,
+  charge ordering, neighboring bits and safety predicates. They do not access
+  hardware. Runtime integration and external-writer exclusion are userspace
+  responsibilities tested separately by the root task.
+
+Firmware modes (protocol 3)
+  mode 0|1|2: blue/balanced, green/power-saver, purple/performance.
+  mode_adopt 0|1|2: no EC write; read/compare the selected mode and update its recovery baseline.
+  Reads classify 0751 & 0x90; writes modify only 0xb0, preserving fan-full 0x40.
+  Each mode transaction participates in the common lease and module pin.
+  A distinguishable external mode change is preserved during restoration.
+  mode_status (0400): fast raw/owned/dirty readback, bound, epoch, keys, last_key_ns and diagnostics.
+  WMI ABBC0F72-8EA1-11D1-00A0-C90629100000 is bound only on this validated machine.
+  Verified B0 events while our EC ownership is held increment a counter, with 200 ms debounce.
+  Notify callback performs no EC or D-Bus operations. Generic D2 is never used as a mode-key command.
+  Driver load enables WMI notifications but performs no EC mode writes.

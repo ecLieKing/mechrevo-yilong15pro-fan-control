@@ -1,0 +1,141 @@
+本地统一后台 API v2（兼容原临时会话 API v1）
+
+传输
+  AF_UNIX SOCK_STREAM，/run/gm5hg7a-backend/control.sock。
+  每个连接发送一个 UTF-8 JSON 对象，结尾一个换行；接收一个 JSON 对象后关闭。
+  请求上限8192字节，禁止重复JSON键、NaN、额外参数和同连接多请求。
+  服务检查内核SO_PEERCRED：只允许root或配置的操作UID1000。
+  客户端可以复用 hwbackend.client.rpc 的实现，但不要从可写目录向root后台动态加载代码。
+
+响应
+  成功：{"ok":true,"result":{...}}
+  失败：{"ok":false,"error":{"code":"NOT_OWNER","message":"..."}}
+  发生通信中断不能假定硬件没有执行，不自动重发修改。查询状态或等待租期恢复。
+
+请求
+  {"op":"status"}
+    返回ec/cpu/battery、当前会话剩余时间、blocked、last_result。
+    不返回会话token；任何允许的用户均可查看。
+    若已到期，先处理应执行的恢复再返回；恢复失败仍可查看blocked。
+
+  {"op":"acquire","ttl":30}
+    ttl可省略，范围10..30秒。仅一个会话可持有控制权。
+    返回token、ttl、charge_max_seconds。token与调用UID同时校验。
+
+  {"op":"apply","token":"取得的token","settings":{...}}
+    允许fan、keyboard、cpu、charge的任意非空组合，具体值见README.txt。
+    先验证参数并记录写入意图，再串行应用；写入成功后读回。
+    各域不是在同一个硬件时刻改变。任一实际操作或读回失败，尝试恢复全部已持有域。
+    参数校验失败不改变已经持有的有效设置。
+    返回applied、ec、cpu。apply成功完成后重新计算客户端租期。
+
+  {"op":"renew","token":"取得的token"}
+    检查当前受控字段后续约。读回过程中已到期则恢复并拒绝续约。
+    返回renewed:true。不会延长已经开始的实验充电总时限。
+
+  {"op":"release","token":"取得的token"}
+    恢复本会话保存的EC字段、96字节风扇表与CPU原值。
+    CPU journal只有读回恢复成功才删除。返回restored与errors。
+
+  {"op":"recover"}
+    仅root；管理员中止现有会话并重试恢复。恢复失败保留备份并阻止新写入。
+
+控制约束
+  fan.mode=auto表示恢复本会话开始前的风扇设置，不保证原状态本身是自动模式。
+  keyboard.brightness=0表示在当前租期内熄灯；release恢复原始亮度与颜色。
+  原始 apply 的 charge.limit=100 仍属于实验模式；limit="restore"恢复原平台与限充值。
+  日常限充由 console.apply 的 charge.mode="daily" 明确选择，不改变普通临时会话的时限。
+  charge恢复不释放仍被风扇或键盘使用的EC共同所有权。
+  cpu.sysfs设置仅policy0；SMU的STAPM/FAST/SLOW功耗上限同时写25W或40W。
+  普通临时会话充电必须显式experimental:true，连续300秒后恢复整个会话。
+  协议2支持风扇 CPU/GPU 分别30..100整数；旧驱动仍只支持历史三个组合。
+  租期是停止维持控制、开始恢复的期限；已经进入的有限硬件操作和恢复需要时间。
+  后台停止续约后，内核独立租期恢复EC；CPU依赖后台/ExecStopPost和持久journal恢复。
+
+常见错误
+  INVALID：参数、协议、取值不支持。
+  FORBIDDEN：调用UID未获授权，或普通用户请求root恢复。
+  BUSY：已有控制会话。
+  NOT_OWNER：无活动会话、token错误或UID不匹配。
+  EXPIRED：客户端租期或实验充电时限到期。
+  EXPERIMENTAL：充电写入缺少显式标记或配置禁用。
+  CONFLICT / CONTROL_LOST：外部修改或独立内核恢复导致所有权丢失。
+  APPLY_FAILED：本次修改未完成，已执行恢复。
+  RECOVERY_REQUIRED：恢复未完成或日志无法可靠记录；禁止继续修改。
+  STOPPING：服务正在退出恢复，拒绝排队请求。
+  BACKEND_ERROR：驱动、系统或其它后台错误；必须查看状态，不能盲目重复写入。
+
+桌面控制台 API
+  以下接口与旧接口共用 socket、SO_PEERCRED 授权及唯一写入协调器。
+
+  {"op":"console.get"}
+    返回 api_version:2、capabilities、profiles、state、telemetry。
+    能力包含可用性、原因、风扇组合、RGB范围、亮度档位、充电时限、系统性能档位。
+    state 区分 desired（期望）、applied（本次控制已接受的设置）与 telemetry（采样读回）。
+    同时返回 active、profile_id、last_error、last_result、blocked、temporary_session。
+    协议2还返回 capabilities.fan.curve / charge.daily、state.fan_curve 的实际输出与温度、
+    resume_enabled / resume_error 和 charge_mode；长期限充的 charge_remaining_s 为 null。
+    telemetry 附 sampled_at、age_s、stale；过10秒标记过期。get只读取缓存，不同步读硬件。
+    缓存通常每3秒采样，硬件调用/恢复可能延迟；完整原始诊断仍使用 status。
+
+  {"op":"console.apply","settings":{"fan":{"mode":"full"},"performance":{"mode":"balanced"}}}
+    接受 fan/keyboard/charge/performance，参数边界与底层相同；不接受原始cpu参数。
+    按域更新；keyboard的颜色和亮度可分别更新并保留另一个字段。
+    后台持有私有会话并续约，关闭GUI不释放。已有临时会话时返回BUSY。
+    协议3性能模式同时写厂商档位和系统power-profiles-daemon，不直接写policy0。系统模式与机身按键的外部变化由后台自动同步；旧驱动仍只切系统模式。
+    实验充电仍有连续300秒上限，重复apply或后台续约不重置已开始的期限。
+
+  {"op":"console.apply","settings":{"fan":{"mode":"curve","cpu":[[30,30],[45,40],[55,55],[65,75],[75,100]],"gpu":[[30,30],[45,40],[55,60],[65,80],[75,100]]},"charge":{"mode":"daily","limit":80}}}
+    要求内核 control_protocol:2 和对应能力可用。日常限充范围50..100整数，不接受 experimental。
+    仅控制台的后台私有会话可以长期保持；普通 UID 的原始 apply 不能获得无限期充电。
+    每条曲线2..12节点，[温度°C, 强度%]，温度20..75严格递增，强度30..100不递减。
+    末节点必须是[75,100]。按采样温度线性插值向上取整，每3秒评估，升速当次生效；
+    降温至少3°C、持续8秒才降速，每3秒最多降10个百分点。75°C全速，80°C全域恢复。
+    传感器无效立即恢复；启动30秒后，任一风扇低于200 RPM持续10秒则停止并恢复。
+    长期限充不会反复改写相同阈值；重复提交仍检查读回，后台/内核租期保护保留。
+    更改上限不会主动放电。实际充电状态应以电池状态、电流及阈值跨越反馈确认。
+
+  {"op":"console.resume","enabled":true}
+    用户明确选择正常关机、服务重启和唤醒后恢复当前日常设置。默认关闭。
+    daily-policy.json 以root私有0600文件原子保存；实验充电不会写入。
+    正常退出先完整恢复硬件，再标记允许下一次启动应用；启动先落盘清除标记，再应用。
+    崩溃、传感器/风扇保护、外部冲突、租期失联后取消自动恢复，避免重放故障配置。
+    此开关控制策略恢复；服务本身的开机启动由systemd管理。
+
+  {"op":"console.stop"}
+    停止本控制台策略并恢复原设置，同时关闭自动恢复；不抢占其它临时客户端的会话。
+    已blocked时仍要求root的recover；普通用户不能用此接口绕过管理员恢复。
+
+  {"op":"profile.save","id":"desk","name":"桌面","settings":{"keyboard":{"rgb":[0,20,50],"brightness":3}}}
+    保存但不应用。id为1..48位小写字母、数字、横线、下划线，以字母或数字开头；同id覆盖。
+    名称1..64字符，最多16个预设。允许fan（含曲线）/keyboard/performance和daily充电；拒绝充电实验与原始cpu参数。
+    使用root私有console-profiles.json原子落盘；保存失败不修改内存中的有效列表。
+    损坏配置保留原文件并报告CONFIG_ERROR，不静默覆盖。
+
+  {"op":"profile.apply","id":"desk"}
+    先验证参数和动态性能服务能力，再恢复旧控制台策略并应用新预设。
+    实际应用失败按原协调器规则恢复，不自动重试写入。
+
+  {"op":"profile.delete","id":"desk"}
+    删除保存项；不会停止当前已生效设置。
+
+  默认不自动恢复；console.resume 开启后，正常重启及唤醒可恢复日常设置。
+  外部冲突、租期超时或硬件保护后停止并关闭自动恢复。短时充电实验不能加入预设。
+  额外错误：UNAVAILABLE/UNSUPPORTED（能力不可用）、NOT_FOUND（预设不存在）、CONFIG_ERROR。
+
+服务管理
+  服务Type=notify，完成启动恢复、绑定socket并启动看门狗后才发READY。
+  systemctl start成功返回后，客户端接口已经准备好。
+  通用install.py不启用服务；deploy/deploy_daily.py完成实机检查后启用开机服务。
+  是否恢复硬件策略仍取决于console.resume和上次干净退出标记。install.py --check验证部署摘要。
+
+协议3模式联动补充
+  state.mode_link：supported/enabled/button_ready/vendor_mode/system_mode/color/synced/error/source/generation。
+  color是根据实读厂商档位及已验证的灯色映射推导，不是光学传感器读数。
+  capabilities.performance.linked 表示同时控制两套档位；API版本仍为2，内核control_protocol为3。
+  {"op":"console.link","enabled":true} 重新建立观察基线、清除联动错误；本操作不切档。
+  enabled:false 仅供临时诊断，暂停自动联动；接管期间的模式键也不处理。偏好不持久化。
+  临时客户端会话期间自动联动暂停；释放时不把恢复写入当成新选择。
+  冲突或保护恢复后联动暂停，核对状态后重新开启；休眠后丢弃旧事件。
+  同一采样内机身与系统同时变化，以可读到的机身新选择为先。
+  软件切档保留自定义风扇；机身按键/系统外部选择确认同步后更新恢复基线，停止不覆盖最新选择。

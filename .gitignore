@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local configuration and logs
+.env
+.env.*
+!.env.example
+*.log
+state.json
+
+# PyInstaller output
+build/
+dist/
+*.spec
+*.exe
+
+# Machine-specific firmware dumps and generated reports
+tools/acpi/tables/
+tools/acpi/*_ns.json
+tools/acpi/*_namespace.txt
+tools/acpi/ec_fields.txt
+tools/acpi/acpi_report.txt
+
+# Local reverse-engineering scratch data
+analysis/
+decompile/
+research/repos/
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
