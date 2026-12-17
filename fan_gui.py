@@ -269,7 +269,9 @@ class FanGUI:
         self.f_smallbtn = tkfont.Font(family=yahei, size=8)
         self.f_body = tkfont.Font(family=yahei, size=9)
         self.f_sub = tkfont.Font(family=yahei, size=8)
-        self.f_mono = tkfont.Font(family="Consolas", size=8)
+        # YaHei UI has full CJK coverage; Consolas lacks Chinese glyphs and
+        # can leave the first log line garbled in packaged Tk builds.
+        self.f_mono = tkfont.Font(family=yahei, size=8)
 
     # -------------------------------------------------------------- widgets
 

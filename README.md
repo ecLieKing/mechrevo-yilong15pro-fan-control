@@ -92,4 +92,4 @@ Windows fan control utility for the MECHREVO Yilong 15 Pro (GM5HG7A), intended f
 
 风扇设置会影响温度与硬件保护策略。固件风扇保护生效时，程序会禁用手动控制。出现异常高温、风扇异响或控制状态不一致时，立即恢复 OEM 默认曲线并退出程序。
 
-设置、原曲线备份和日志保存在 `%LOCALAPPDATA%\MechrevoFanGUI\`。公开问题或日志前，请再次检查其中是否包含本机路径或设备标识。
+设置、原曲线备份和日志保存在 `%LOCALAPPDATA%\MechrevoFanGUI\`。`state.json` 和 `actions.log` 可读取 UTF-8（含 BOM）或 GBK，写回时统一为 UTF-8。公开问题或日志前，请再次检查其中是否包含本机路径或设备标识。

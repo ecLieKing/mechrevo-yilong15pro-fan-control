@@ -234,11 +234,31 @@ def _default_state() -> dict:
     }
 
 
+def decode_text_bytes(data: bytes) -> tuple[str, str]:
+    """Decode text as UTF-8 (with optional BOM) or GBK/GB18030."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        try:
+            return data.decode("utf-8-sig"), "utf-8-sig"
+        except UnicodeDecodeError:
+            pass
+    for enc in ("utf-8", "gbk", "gb18030"):
+        try:
+            return data.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace"), "utf-8-replace"
+
+
+def read_text_compat(path) -> tuple[str, str]:
+    return decode_text_bytes(Path(path).read_bytes())
+
+
 def load_state(path=None) -> dict:
     path = Path(path or STATE_PATH)
     raw = None
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        text, _encoding = read_text_compat(path)
+        raw = json.loads(text)
     except (OSError, ValueError):
         raw = None
     st = _default_state()
@@ -320,13 +340,32 @@ class ActionLog:
 
     def __init__(self, path=LOG_PATH):
         self.path = Path(path)
+        self._normalize_file()
+
+    def _normalize_file(self):
+        """Convert an existing UTF-8-BOM or GBK log to plain UTF-8 once."""
+        try:
+            if not self.path.exists():
+                return
+            raw = self.path.read_bytes()
+            text, encoding = decode_text_bytes(raw)
+            lines = text.splitlines()
+            trim = len(raw) > self.LIMIT or len(lines) > 400
+            if trim:
+                lines = lines[-400:]
+            if trim or encoding != "utf-8":
+                body = "\n".join(lines) + ("\n" if lines else "")
+                self.path.write_text(body, encoding="utf-8")
+        except OSError:
+            pass
 
     def write(self, text: str, level: str = "info"):
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if self.path.exists() and self.path.stat().st_size > self.LIMIT:
-                old = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
-                self.path.write_text("\n".join(old[-400:]) + "\n", encoding="utf-8")
+                old, _encoding = read_text_compat(self.path)
+                old_lines = old.splitlines()
+                self.path.write_text("\n".join(old_lines[-400:]) + "\n", encoding="utf-8")
             with open(self.path, "a", encoding="utf-8") as fh:
                 fh.write(f"{_now_iso()} [{level}] {text}\n")
         except OSError:

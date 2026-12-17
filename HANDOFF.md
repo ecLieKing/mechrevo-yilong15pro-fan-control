@@ -45,6 +45,8 @@ fan_ctl.py
 - `state.json`：设置、目标转速、各风扇表备份、`FanControlRespective` 原值；
 - `actions.log`：连接、应用、恢复和错误记录。
 
+两者读取时都按 UTF-8（含 BOM）→ GBK → GB18030 顺序解码，写回统一为无 BOM UTF-8。`ActionLog` 启动时会把旧的 GBK/带 BOM 日志一次性规范化，避免混合编码。界面日志使用 `Microsoft YaHei UI`，不要改回 Consolas；后者缺少中文字形，打包版 Tk 可能出现首行乱码。对应测试在 `tests/test_encoding.py`。
+
 固定曲线前先备份当前表。退出还原优先写回这份备份；没有备份时只能恢复 OEM 默认表。修改恢复逻辑时，必须同时覆盖以下场景：
 
 1. 用户主动退出；
