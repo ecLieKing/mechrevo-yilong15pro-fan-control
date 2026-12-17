@@ -48,7 +48,8 @@ LOG_PATH = APP_DIR / "actions.log"
 MIN_DUTY = 20
 MAX_DUTY = 100
 CURVE_POINTS = 16
-POLL_INTERVAL = 1.0
+POLL_INTERVAL = 2.0
+TABLE_POLL_INTERVAL = 10.0
 
 POWER_LABELS = {
     "type_c": "Type-C 供电",
@@ -367,6 +368,7 @@ class FanEngine(threading.Thread):
         self.connected = False
         self._conn_error = None
         self._last_poll = 0.0
+        self._last_table_poll = 0.0
         self._busy = ""
 
         self._status = None
@@ -499,20 +501,21 @@ class FanEngine(threading.Thread):
                 c._handle(pkt)
         return pred()
 
-    def _request_fresh(self, timeout: float = 2.5):
+    def _request_fresh(self, timeout: float = 2.5, with_table: bool = True):
         c = self.c
         if c is None:
             raise RuntimeError("尚未连接到 GCUService")
         t0 = time.time()
         c.publish(fc.FAN_CONTROL, {"Action": "GETSTATUS"})
-        c.publish(fc.FAN_CONTROL, {"Action": "GET_FAN_SPEED_CURVE_SETTING"})
+        if with_table:
+            c.publish(fc.FAN_CONTROL, {"Action": "GET_FAN_SPEED_CURVE_SETTING"})
         fresh = self._pump_until(
             lambda: c.arrival.get("Fan/Status", 0.0) > t0
-            and c.arrival.get("Fan/Table", 0.0) > t0,
+            and (not with_table or c.arrival.get("Fan/Table", 0.0) > t0),
             timeout,
         )
         st = fc.jget("Fan/Status", c.cache)
-        tb = fc.jget("Fan/Table", c.cache)
+        tb = fc.jget("Fan/Table", c.cache) if with_table else None
         if st:
             self._status = st
         if tb:
@@ -631,6 +634,7 @@ class FanEngine(threading.Thread):
         self._seen_curves.clear()
 
         self._request_fresh(2.0)
+        self._last_table_poll = time.time()
         self._evaluate(first=True)
         self._adopt_desired()
         self._log("已连接 OEM 服务（GCUService，127.0.0.1:13688）。")
@@ -803,7 +807,11 @@ class FanEngine(threading.Thread):
         return ok
 
     def _poll(self, emit: bool = True):
-        st, tb, _ = self._request_fresh(2.0)
+        now = time.time()
+        with_table = (now - self._last_table_poll) >= TABLE_POLL_INTERVAL
+        st, tb, _ = self._request_fresh(2.0, with_table=with_table)
+        if with_table:
+            self._last_table_poll = now
         self._ensure_monitor_stream()
         self._evaluate()
         if emit:

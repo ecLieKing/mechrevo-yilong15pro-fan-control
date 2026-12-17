@@ -38,6 +38,8 @@ MUTEX_NAME = "Local\\MechrevoFanGUI.singleton"
 ERROR_ALREADY_EXISTS = 183
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "MechrevoFanGUI"
+UI_PUMP_MS = 200
+HIDDEN_PUMP_MS = 500
 
 BG = "#0f1318"
 CARD = "#171c23"
@@ -250,7 +252,7 @@ class FanGUI:
             else "程序已启动，正在连接 OEM 服务…",
         )
         self.engine.start()
-        self.root.after(120, self._pump)
+        self.root.after(UI_PUMP_MS, self._pump)
 
     # ------------------------------------------------------------- geometry
 
@@ -866,7 +868,8 @@ class FanGUI:
                     pass
             return
         try:
-            self.root.after(120, self._pump)
+            delay = UI_PUMP_MS if self.root.winfo_viewable() else HIDDEN_PUMP_MS
+            self.root.after(delay, self._pump)
         except tk.TclError:
             pass
 

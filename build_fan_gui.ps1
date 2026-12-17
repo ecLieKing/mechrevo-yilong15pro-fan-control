@@ -21,6 +21,7 @@ foreach ($name in $needed) {
 $continue = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'   # PyInstaller writes an admin warning to stderr
 python -m PyInstaller --noconfirm --clean --onefile --windowed `
+    --optimize 2 `
     --name MechrevoFanGUI `
     --icon "assets\fan.ico" `
     --add-data "assets\fan.ico;assets" `

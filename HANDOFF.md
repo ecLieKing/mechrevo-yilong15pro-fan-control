@@ -98,6 +98,10 @@ python -m py_compile fan_gui.py fan_core.py fan_tray.py fan_ctl.py
 
 改完后用 GUI 的“恢复原曲线”和“OEM 默认曲线”各验证一次。没有 OEM 服务时，只能做导入、语法和状态机级测试，不能声称硬件验证通过。
 
+### 性能约束
+
+不要恢复 1 秒全量轮询和 120ms 常驻界面泵。当前参数是 `POLL_INTERVAL=2.0`、`TABLE_POLL_INTERVAL=10.0`、`UI_PUMP_MS=200`、`HIDDEN_PUMP_MS=500`。`_poll()` 只在曲线周期到达时发送 `GET_FAN_SPEED_CURVE_SETTING`；其他轮询只发 `GETSTATUS`。不要引入 GPU/网卡温度扫描、第三方监控库或高频 WMI 查询。对应测试会检查曲线轮询间隔。
+
 ## 构建
 
 ```powershell

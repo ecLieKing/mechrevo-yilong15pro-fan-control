@@ -110,6 +110,21 @@ class TypeCGateTests(unittest.TestCase):
             self.assertTrue(self.engine._apply_desired("power"))
         self.engine._apply_manual.assert_called_once_with(80, "power")
 
+    def test_poll_fetches_curve_every_ten_seconds(self):
+        self.engine._ensure_monitor_stream = mock.MagicMock()
+        self.engine._evaluate = mock.MagicMock()
+        self.engine._emit_state = mock.MagicMock()
+        self.engine._request_fresh = mock.MagicMock(return_value=({}, {}, True))
+        with mock.patch.object(fan_core.time, "time", side_effect=[1000.0, 1002.0, 1010.0]):
+            self.engine._poll(emit=False)
+            self.engine._poll(emit=False)
+            self.engine._poll(emit=False)
+        self.engine._request_fresh.assert_has_calls([
+            mock.call(2.0, with_table=True),
+            mock.call(2.0, with_table=False),
+            mock.call(2.0, with_table=True),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
