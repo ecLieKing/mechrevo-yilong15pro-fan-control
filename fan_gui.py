@@ -13,9 +13,11 @@ Options
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -38,6 +40,7 @@ MUTEX_NAME = "Local\\MechrevoFanGUI.singleton"
 ERROR_ALREADY_EXISTS = 183
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "MechrevoFanGUI"
+STARTUP_SHORTCUT_NAME = "MechrevoFanGUI.lnk"
 UI_PUMP_MS = 200
 HIDDEN_PUMP_MS = 500
 
@@ -88,8 +91,64 @@ def autostart_command():
     return f'"{exe}" --background'
 
 
+def startup_shortcut_path():
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    return (
+        Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        / "Startup" / STARTUP_SHORTCUT_NAME
+    )
+
+
+def _ps_quote(value: str) -> str:
+    return str(value).replace("'", "''")
+
+
+def _create_startup_shortcut() -> tuple[bool, str]:
+    """Create a Startup-folder .lnk as a second, independent autostart path."""
+    exe = _autostart_exe_path()
+    shortcut = startup_shortcut_path()
+    if not exe:
+        return False, "未找到 MechrevoFanGUI.exe"
+    if shortcut is None:
+        return False, "无法定位当前用户的启动文件夹"
+    try:
+        shortcut.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, str(exc)
+    script = (
+        "$ws = New-Object -ComObject WScript.Shell; "
+        f"$s = $ws.CreateShortcut('{_ps_quote(shortcut)}'); "
+        f"$s.TargetPath = '{_ps_quote(exe)}'; "
+        "$s.Arguments = '--background'; "
+        f"$s.WorkingDirectory = '{_ps_quote(Path(exe).parent)}'; "
+        "$s.WindowStyle = 7; $s.Description = 'Mechrevo Fan Control'; $s.Save()"
+    )
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    try:
+        proc = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-NonInteractive",
+                "-EncodedCommand", encoded,
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if proc.returncode != 0 or not shortcut.exists():
+        detail = proc.stderr.decode("mbcs", "replace").strip()
+        return False, detail or "创建启动文件夹快捷方式失败"
+    return True, str(shortcut)
+
+
 def autostart_is_enabled() -> bool:
     import winreg
+    shortcut = startup_shortcut_path()
+    if shortcut is not None and shortcut.exists():
+        return True
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as key:
             try:
@@ -102,27 +161,49 @@ def autostart_is_enabled() -> bool:
 
 
 def autostart_set(enabled: bool):
-    """Enable/disable HKCU Run entry. Returns (ok, message)."""
+    """Enable/disable both HKCU Run and Startup-folder shortcut."""
     import winreg
-    try:
-        if enabled:
-            command = autostart_command()
-            if not command:
-                return False, "未找到 MechrevoFanGUI.exe，无法设置自启动"
+    if enabled:
+        command = autostart_command()
+        if not command:
+            return False, "未找到 MechrevoFanGUI.exe，无法设置自启动"
+        ok_run = False
+        errors = []
+        try:
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, command)
-            return True, command
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-                try:
-                    winreg.DeleteValue(key, RUN_VALUE)
-                except FileNotFoundError:
-                    pass
-        except FileNotFoundError:
-            pass
-        return True, ""
+            ok_run = True
+        except OSError as exc:
+            errors.append(f"注册表：{exc}")
+        ok_link, link_msg = _create_startup_shortcut()
+        if not ok_link:
+            errors.append(f"启动文件夹：{link_msg}")
+        if ok_run and ok_link:
+            return True, f"注册表 + 启动文件夹（{command}）"
+        if ok_run or ok_link:
+            return True, f"已启用备用自启动（{'; '.join(errors)}）"
+        return False, "; ".join(errors) or "设置自启动失败"
+
+    errors = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            try:
+                winreg.DeleteValue(key, RUN_VALUE)
+            except FileNotFoundError:
+                pass
+    except FileNotFoundError:
+        pass
     except OSError as exc:
-        return False, str(exc)
+        errors.append(f"注册表：{exc}")
+    shortcut = startup_shortcut_path()
+    if shortcut is not None:
+        try:
+            shortcut.unlink(missing_ok=True)
+        except OSError as exc:
+            errors.append(f"启动文件夹：{exc}")
+    if errors:
+        return False, "; ".join(errors)
+    return True, ""
 
 
 class FanSlider(tk.Canvas):
@@ -572,6 +653,12 @@ class FanGUI:
 
     def _init_autostart_var(self):
         enabled = autostart_is_enabled()
+        if enabled:
+            # Refresh both mechanisms on every start: repairs a stale exe path
+            # and restores whichever entry was removed by a cleaner.
+            ok, _msg = autostart_set(True)
+            if not ok:
+                enabled = False
         self.var_autostart.set(enabled)
         self._append_log(
             time.strftime("%H:%M:%S"), "info",
