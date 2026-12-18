@@ -23,7 +23,7 @@
    python -m unittest discover -s tests -v
    ```
 
-   当前应有 **20 个测试**。如果 Python 缺 `tkinter`，`tests/test_autostart.py` 会被跳过，不能算完整验证。
+   当前应有 **24 个测试**。如果 Python 缺 `tkinter`，`tests/test_autostart.py` 会被跳过，不能算完整验证。
 
 2. 读 `fan_core.py` 的 `FanEngine.snapshot()`、`_apply_desired()`、`_apply_manual()`、`_evaluate()`、`_restore_manual_overrides()`。这五个函数覆盖主要状态机。
 
@@ -59,12 +59,14 @@ fan_ctl.py / fan.cmd
 |---|---|
 | `fan_gui.py` | Tkinter 界面、单实例、托盘协作、自启动管理、开机启动 UI |
 | `fan_core.py` | 状态机、OEM MQTT 客户端、CPU/GPU 曲线、恢复、编码兼容、日志 |
+| `gpu_temp.py` | Windows 自带 D3DKMT 读取 GPU0/GPU1 温度，固定两个槽位、缺失为 0 |
 | `fan_tray.py` | 托盘图标与菜单，纯 ctypes，无第三方依赖 |
 | `fan_ctl.py` / `fan.cmd` | 命令行状态、强冷、固定占空比、恢复 OEM 表 |
 | `build_fan_gui.ps1` | PyInstaller 单文件打包；根 exe 被占用时写 `MechrevoFanGUI.new.exe` |
 | `tests/test_fan_core.py` | Type-C 门控、重启恢复、CPU/GPU 独立控制、半写入恢复 |
 | `tests/test_encoding.py` | UTF-8 / UTF-8 BOM / GBK / GB18030 读取与规范化 |
 | `tests/test_autostart.py` | VBS 启动器、显式授权、旧启动项拒绝 |
+| `tests/test_gpu_temp.py` | D3DKMT 温度换算、双槽位、缺失补 0 |
 | `tools/read-ec.ps1` | 只读 EC/MMIO 探针，需管理员权限 |
 | `tools/acpi/` | ACPI dump 与命名空间分析；原始表不进仓库 |
 | `docs/` | 机理、证据和上游资料 |
@@ -192,7 +194,7 @@ fan_ctl.py / fan.cmd
 
 ## 9. 界面约束
 
-- 顶部保持紧凑：标题一行、状态条一条，只显示 CPU 温度。不要重新加 GPU/网卡温度或其他指标。
+- 顶部保持紧凑：标题一行、状态条一条，右侧固定显示 CPU、GPU0、GPU1 三个温度块。GPU0/GPU1 缺失或未启用显示 0，不隐藏槽位；不要再加网卡温度或其他指标。
 - 左栏：状态摘要、CPU 目标、快捷档位、GPU 同步开关、可展开 GPU 滑块、应用/强冷、恢复、日志。
 - 右栏：运行信息、曲线摘要、偏好设置、退出。
 - GPU 同步默认勾选；取消后显示 GPU 滑块，窗口高度不足时自动增高，不能把日志/底部裁掉。
@@ -208,7 +210,7 @@ fan_ctl.py / fan.cmd
 - `UI_PUMP_MS = 200`
 - `HIDDEN_PUMP_MS = 500`
 
-`_poll()` 每 2 秒只发 `GETSTATUS`；完整曲线每 10 秒发一次 `GET_FAN_SPEED_CURVE_SETTING`。不要恢复 1 秒全量轮询或 120ms 常驻 UI 泵。不要引入第三方监控库、GPU/网卡温度扫描、高频 WMI 查询。
+`_poll()` 每 2 秒只发 `GETSTATUS`；完整曲线每 10 秒发一次 `GET_FAN_SPEED_CURVE_SETTING`。GPU0/GPU1 通过 `gpu_temp.py` 的 Windows D3DKMT 接口读取，`FanEngine._refresh_gpu_temps()` 缓存 2 秒，不新增第三方依赖。不要恢复 1 秒全量轮询或 120ms 常驻 UI 泵。不要引入第三方监控库、网卡温度扫描或高频 WMI 查询。
 
 模拟状态空闲界面实测约 0.16% 单核占用、38 MB 内存；实际值随系统/显卡驱动变化。
 
@@ -276,7 +278,7 @@ git diff --check
 - 固件风扇保护触发后停止手动控制，这是设计行为。
 - 原厂 `GCUService` 的 `GpuFanRpm` 计算为 `(EC[0x46C]<<8)|EC[0x46B]`，但 `0x46B` 是 PL2 值，不是 GPU 转速低字节。当前界面沿用原厂 RPM，可能比实际低约 3–4%；实际 GPU 转速应看 `0x46C/0x46D` 大端。尚未在 UI 修正。
 - 同占空比不等于同 RPM/风量。实测 80% 时 CPU 约 4083 RPM、GPU 约 4022 RPM，原厂服务会报 GPU 约 3875 RPM。
-- 不显示其他部件温度是明确需求，不要重新引入 GPU/网卡温度。
+- GPU0/GPU1 使用 D3DKMT `KMTQAITYPE_ADAPTERPERFDATA`（类型 62）按物理 PCI 适配器顺序读取，过滤虚拟显示适配器；缺失/未启用槽位返回 0。不同 Windows 版本或驱动若不支持该查询，显示 0 而不是报错。不要改成按硬件名称匹配，也不要引入需要下载的传感器库。
 - 命令行 `fan_ctl.py` 没有 GUI 的改动前备份，恢复只调用 OEM 默认表。
 - 仓库不含原始 ACPI 表和完整反编译产物，机理结论在 `docs/翼龙15Pro-功耗与风扇调度机理.md` 中可复核。
 

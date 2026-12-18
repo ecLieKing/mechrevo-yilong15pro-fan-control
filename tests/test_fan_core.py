@@ -179,6 +179,13 @@ class TypeCGateTests(unittest.TestCase):
             mock.call(2.0, with_table=True),
         ])
 
+    def test_snapshot_includes_gpu0_and_gpu1_temperatures(self):
+        self.engine._last_gpu_temp_poll = 0.0
+        with mock.patch.object(fan_core, "read_gpu_temperatures", return_value=(41, 0)):
+            snap = self.engine.snapshot()
+        self.assertEqual(snap["gpu0_temp"], 41)
+        self.assertEqual(snap["gpu1_temp"], 0)
+
     def test_autostart_state_defaults_false_and_requires_explicit_true(self):
         path = Path(self.tmp.name) / "autostart-state.json"
         self.assertFalse(fan_core.load_state(path)["settings"]["autostart"])

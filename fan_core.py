@@ -39,6 +39,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 import fan_ctl as fc
+from gpu_temp import read_gpu_temperatures
 
 APP_NAME = "MechrevoFanGUI"
 APP_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_NAME
@@ -463,6 +464,8 @@ class FanEngine(threading.Thread):
         self._orig_monitor_on = None
         self._monitor_changed = False
         self._last_monitor_poke = 0.0
+        self._gpu_temps = (0, 0)
+        self._last_gpu_temp_poll = 0.0
 
     # ------------------------------------------------------------------ emit
 
@@ -494,7 +497,18 @@ class FanEngine(threading.Thread):
             return None
         return _curve_duties(self._table)
 
+    def _refresh_gpu_temps(self):
+        now = time.time()
+        if now - self._last_gpu_temp_poll >= 2.0:
+            try:
+                self._gpu_temps = read_gpu_temperatures()
+            except Exception:
+                self._gpu_temps = (0, 0)
+            self._last_gpu_temp_poll = now
+        return self._gpu_temps
+
     def snapshot(self) -> dict:
+        gpu0_temp, gpu1_temp = self._refresh_gpu_temps()
         st = self._status or {}
         info = self._topic("System/FanInfo") or {}
         cpu = self._topic("System/CpuInfo") or {}
@@ -552,6 +566,8 @@ class FanEngine(threading.Thread):
             "rpm": _to_int(info.get("CpuFanRpm")),
             "gpu_rpm": _to_int(info.get("GpuFanRpm")),
             "cpu_temp": _to_int(cpu.get("CpuTemperature")),
+            "gpu0_temp": int(gpu0_temp),
+            "gpu1_temp": int(gpu1_temp),
             "cpu_usage": _to_int(cpu.get("CpuUsage")),
             "settings": dict(settings),
             "desired": copy.deepcopy(des),

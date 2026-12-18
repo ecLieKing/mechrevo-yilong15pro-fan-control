@@ -382,6 +382,19 @@ class FanGUI:
             disabledforeground="#4f5b68",
         )
 
+    def _temp_block(self, parent, caption):
+        block = tk.Frame(parent, bg=CARD)
+        block.pack(side="left", padx=(self._sp(14), 0))
+        tk.Label(block, text=caption, font=self.f_sub, bg=CARD, fg=MUTED).pack(anchor="e")
+        row = tk.Frame(block, bg=CARD)
+        row.pack(anchor="e")
+        val = tk.Label(row, text="—", font=self.f_value, bg=CARD, fg=TEXT)
+        val.pack(side="left")
+        tk.Label(row, text="°C", font=self.f_sub, bg=CARD, fg=MUTED).pack(
+            side="left", anchor="s", padx=(self._sp(3), 0), pady=(0, self._sp(4)),
+        )
+        return val
+
     def _build(self):
         root = self.root
         root.title(APP_TITLE)
@@ -437,8 +450,7 @@ class FanGUI:
         )
         self.conn_lbl.pack(side="right")
 
-        # Single compact state strip: fan mode on the left, CPU temperature on
-        # the right. Extra temperatures are intentionally not shown.
+        # Compact state strip: fan mode on the left, CPU/GPU0/GPU1 on the right.
         status_card = self._card(main)
         status_card.pack(fill="x", pady=(self._sp(6), 0))
         status = tk.Frame(status_card, bg=CARD)
@@ -457,16 +469,11 @@ class FanGUI:
             fg=MUTED, anchor="w", justify="left",
         )
         self.mode_hint.pack(fill="x", pady=(self._sp(1), 0))
-        cpu_block = tk.Frame(status, bg=CARD)
-        cpu_block.grid(row=0, column=1, sticky="e", padx=(self._sp(18), 0))
-        tk.Label(cpu_block, text="CPU 温度", font=self.f_sub, bg=CARD, fg=MUTED).pack(anchor="e")
-        cpu_row = tk.Frame(cpu_block, bg=CARD)
-        cpu_row.pack(anchor="e")
-        self.m_temp = tk.Label(cpu_row, text="—", font=self.f_value, bg=CARD, fg=TEXT)
-        self.m_temp.pack(side="left")
-        tk.Label(cpu_row, text="°C", font=self.f_sub, bg=CARD, fg=MUTED).pack(
-            side="left", anchor="s", padx=(self._sp(3), 0), pady=(0, self._sp(4)),
-        )
+        temps = tk.Frame(status, bg=CARD)
+        temps.grid(row=0, column=1, sticky="e")
+        self.m_temp = self._temp_block(temps, "CPU 温度")
+        self.m_gpu0 = self._temp_block(temps, "GPU0")
+        self.m_gpu1 = self._temp_block(temps, "GPU1")
 
         # Main workspace: frequent controls on the left, context and preferences
         # on the right. Both columns remain usable when the window is enlarged.
@@ -911,6 +918,8 @@ class FanGUI:
             lbl.configure(text="—" if v is None else str(v))
 
         setv(self.m_temp, d.get("cpu_temp"))
+        setv(self.m_gpu0, 0 if d.get("gpu0_temp") is None else d.get("gpu0_temp"))
+        setv(self.m_gpu1, 0 if d.get("gpu1_temp") is None else d.get("gpu1_temp"))
 
         prof = st.get("ProfileName") or "—"
         table = st.get("FAN_TableName") or "—"
