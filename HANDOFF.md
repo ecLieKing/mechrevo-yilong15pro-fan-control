@@ -42,7 +42,7 @@ fan_ctl.py
 
 运行状态保存在 `%LOCALAPPDATA%\MechrevoFanGUI\`：
 
-- `state.json`：设置、目标转速、各风扇表备份、`FanControlRespective` 原值；
+- `state.json`：设置、目标转速、各风扇表备份、`FanControlRespective` 原值。`desired.manual_pct` 是 CPU 目标，`desired.gpu_pct=None` 表示 GPU 同步 CPU，整数表示独立 GPU 目标；每张表的 `manual`/`manual_gpu` 保存实际固定值，旧状态缺少 `manual_gpu` 时按 CPU 值兼容；
 - `actions.log`：连接、应用、恢复和错误记录。
 
 两者读取时都按 UTF-8（含 BOM）→ GBK → GB18030 顺序解码，写回统一为无 BOM UTF-8。`ActionLog` 启动时会把旧的 GBK/带 BOM 日志一次性规范化，避免混合编码。界面日志使用 `Microsoft YaHei UI`，不要改回 Consolas；后者缺少中文字形，打包版 Tk 可能出现首行乱码。对应测试在 `tests/test_encoding.py`。
@@ -104,7 +104,7 @@ python -m py_compile fan_gui.py fan_core.py fan_tray.py fan_ctl.py
 
 - `FanControlRespective` 需要先启用，某些曲线才会生效；
 - 强冷会覆盖手动曲线，应用工作转速前必须关闭；
-- 风扇表包含 CPU/GPU 各 16 个温度点；
+- 风扇表包含 CPU/GPU 各 16 个温度点，二者可独立压平；`_write_curve_only()` 按 `Type=CPU/GPU` 分别写表，回读必须同时匹配两边的目标曲线；
 - EC 平滑调速，写入后 PWM 不会立即到位；
 - 监控流可能由原厂控制台先打开，退出时不能一律关闭；
 - 不能向 `Fan/Control` 发手工拼接的非法 JSON，测试版 `GCUService` 可能因此崩溃。

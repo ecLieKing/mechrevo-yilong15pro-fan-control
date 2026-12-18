@@ -117,9 +117,22 @@ def _duties_from_dict(d):
     return {"CPU": cpu, "GPU": gpu}
 
 
+def _target_curve(cpu_pct: int, gpu_pct=None):
+    cpu_pct = int(cpu_pct)
+    gpu_pct = cpu_pct if gpu_pct is None else int(gpu_pct)
+    return {"CPU": [cpu_pct] * CURVE_POINTS, "GPU": [gpu_pct] * CURVE_POINTS}
+
+
 def _flat_curve(pct: int):
-    pct = int(pct)
-    return {"CPU": [pct] * CURVE_POINTS, "GPU": [pct] * CURVE_POINTS}
+    return _target_curve(pct, pct)
+
+
+def _rec_gpu_manual(rec):
+    """Return the saved GPU duty for a manual table (legacy = CPU duty)."""
+    if not isinstance(rec, dict) or not isinstance(rec.get("manual"), int):
+        return None
+    gpu = rec.get("manual_gpu")
+    return int(gpu) if isinstance(gpu, int) else int(rec["manual"])
 
 
 def _same_curve(a, b) -> bool:
@@ -131,13 +144,13 @@ def _same_curve(a, b) -> bool:
     )
 
 
-def _partially_flat_curve(curve, pct: int) -> bool:
-    """True when only one fan table is flat at pct (interrupted own write)."""
+def _partially_flat_curve(curve, pct: int, gpu_pct=None) -> bool:
+    """True when only one fan table matches target (interrupted own write)."""
     if not isinstance(curve, dict) or curve.get("CPU") is None or curve.get("GPU") is None:
         return False
-    flat = _flat_curve(pct)
-    cpu_flat = curve.get("CPU") == flat["CPU"]
-    gpu_flat = curve.get("GPU") == flat["GPU"]
+    target = _target_curve(pct, gpu_pct)
+    cpu_flat = curve.get("CPU") == target["CPU"]
+    gpu_flat = curve.get("GPU") == target["GPU"]
     return cpu_flat != gpu_flat
 
 
@@ -226,7 +239,7 @@ def classify_power(st):
 # --------------------------------------------------------------------------
 
 def _default_desired() -> dict:
-    return {"manual_pct": 80, "table": None, "boost": None}
+    return {"manual_pct": 80, "gpu_pct": None, "table": None, "boost": None}
 
 
 def _default_state() -> dict:
@@ -236,6 +249,7 @@ def _default_state() -> dict:
             "restore_on_exit": True,
             "auto_reapply": False,
             "last_percent": 80,
+            "last_gpu_percent": 80,
             "only_type_c": True,
             "minimize_to_tray": True,
             "autostart": False,
@@ -283,6 +297,9 @@ def load_state(path=None) -> dict:
         lp = settings.get("last_percent")
         if isinstance(lp, int) and MIN_DUTY <= lp <= MAX_DUTY:
             st["settings"]["last_percent"] = lp
+        lg = settings.get("last_gpu_percent")
+        if isinstance(lg, int) and MIN_DUTY <= lg <= MAX_DUTY:
+            st["settings"]["last_gpu_percent"] = lg
     tables = raw.get("tables")
     if isinstance(tables, dict):
         for name, rec in tables.items():
@@ -302,6 +319,9 @@ def load_state(path=None) -> dict:
             man = rec.get("manual")
             if isinstance(man, int) and 0 <= man <= 100:
                 clean["manual"] = man
+                mg = rec.get("manual_gpu")
+                if isinstance(mg, int) and 0 <= mg <= 100:
+                    clean["manual_gpu"] = mg
             if clean:
                 st["tables"][str(name)] = clean
 
@@ -312,6 +332,11 @@ def load_state(path=None) -> dict:
             st["desired"]["manual_pct"] = None
         elif isinstance(mp, int) and MIN_DUTY <= mp <= MAX_DUTY:
             st["desired"]["manual_pct"] = mp
+        gp = raw_des.get("gpu_pct")
+        if gp is None:
+            st["desired"]["gpu_pct"] = None
+        elif isinstance(gp, int) and MIN_DUTY <= gp <= MAX_DUTY:
+            st["desired"]["gpu_pct"] = gp
         tb = raw_des.get("table")
         if tb is None:
             st["desired"]["table"] = None
@@ -325,7 +350,10 @@ def load_state(path=None) -> dict:
         # the remembered work setting.
         for name, rec in st["tables"].items():
             if rec.get("manual") is not None:
-                st["desired"]["manual_pct"] = int(rec["manual"])
+                cpu = int(rec["manual"])
+                gpu = _rec_gpu_manual(rec)
+                st["desired"]["manual_pct"] = cpu
+                st["desired"]["gpu_pct"] = gpu if gpu != cpu else None
                 st["desired"]["table"] = name
                 break
 
@@ -476,6 +504,7 @@ class FanEngine(threading.Thread):
         safety = self._safety or _sbool(st.get("FAN_SafetyProtect"))
         boost = _sbool(st.get("FanBoostEnable"))
         manual = rec.get("manual")
+        manual_gpu = _rec_gpu_manual(rec) if isinstance(manual, int) else None
         des = self.state["desired"]
         settings = self.state["settings"]
         gate_on = bool(settings.get("only_type_c"))
@@ -492,7 +521,11 @@ class FanEngine(threading.Thread):
             mode = "boost"
         elif desired_pending:
             mode = "paused"
-        elif manual is not None and curve is not None and _same_curve(curve, _flat_curve(manual)):
+        elif (
+            isinstance(manual, int)
+            and curve is not None
+            and _same_curve(curve, _target_curve(manual, manual_gpu))
+        ):
             mode = "manual"
         else:
             mode = "auto"
@@ -502,6 +535,7 @@ class FanEngine(threading.Thread):
             "busy": self._busy,
             "mode": mode,
             "manual_pct": manual if isinstance(manual, int) else None,
+            "manual_gpu_pct": manual_gpu,
             "has_backup": bool(rec.get("backup")),
             "backup_saved_at": str((rec.get("backup") or {}).get("saved_at") or ""),
             "status": {
@@ -794,7 +828,8 @@ class FanEngine(threading.Thread):
                 self._emit_state()
                 continue
             if kind == "set_manual":
-                self._run("正在应用工作转速…", self._command_set_manual, int(item[1]))
+                gpu = int(item[2]) if len(item) > 2 and item[2] is not None else None
+                self._run("正在应用工作转速…", self._command_set_manual, int(item[1]), gpu)
             elif kind == "boost":
                 self._run("正在切换强冷…", self._command_boost, bool(item[1]))
             elif kind == "restore_original":
@@ -802,7 +837,8 @@ class FanEngine(threading.Thread):
             elif kind == "restore_oem":
                 self._run("正在恢复 OEM 默认曲线…", self._restore_oem)
             elif kind == "_auto_manual":
-                self._run("正在自动重新固定…", self._apply_manual, int(item[1]), "auto")
+                gpu = int(item[2]) if len(item) > 2 and item[2] is not None else None
+                self._run("正在自动重新固定…", self._apply_manual, int(item[1]), "auto", gpu)
             elif kind == "_apply_desired":
                 self._run("正在应用工作设定…", self._apply_desired,
                           item[1] if len(item) > 1 else "auto")
@@ -871,7 +907,7 @@ class FanEngine(threading.Thread):
     # ------------------------------------------------------------- helpers
 
     def _clear_desired(self):
-        self.state["desired"] = {"manual_pct": None, "table": None, "boost": None}
+        self.state["desired"] = {"manual_pct": None, "gpu_pct": None, "table": None, "boost": None}
 
     def _adopt_desired(self):
         des = self.state["desired"]
@@ -882,7 +918,10 @@ class FanEngine(threading.Thread):
         rec = self.state["tables"].get(name) or {}
         changed = False
         if des.get("manual_pct") is None and isinstance(rec.get("manual"), int):
-            des["manual_pct"] = int(rec["manual"])
+            cpu = int(rec["manual"])
+            gpu = _rec_gpu_manual(rec)
+            des["manual_pct"] = cpu
+            des["gpu_pct"] = gpu if gpu != cpu else None
             des["table"] = name
             changed = True
         if des.get("manual_pct") is not None and not des.get("table"):
@@ -896,7 +935,11 @@ class FanEngine(threading.Thread):
             des = self.state["desired"]
             bits = []
             if des.get("manual_pct") is not None:
-                bits.append(f"工作转速 {des['manual_pct']}%")
+                gp = des.get("gpu_pct")
+                if gp is None:
+                    bits.append(f"工作转速 {des['manual_pct']}%（GPU 同步）")
+                else:
+                    bits.append(f"CPU {des['manual_pct']}% / GPU {gp}%")
             if des.get("boost") is not None:
                 bits.append("强冷" + ("开启" if des["boost"] else "关闭"))
             if bits:
@@ -928,10 +971,11 @@ class FanEngine(threading.Thread):
         self._log("未能确认强冷状态切换，请查看当前状态。", "warn")
         return False
 
-    def _apply_manual(self, pct: int, source: str = "UI") -> bool:
-        pct = int(pct)
-        if not (MIN_DUTY <= pct <= MAX_DUTY):
-            self._log(f"工作转速必须在 {MIN_DUTY}–{MAX_DUTY}% 之间。", "warn")
+    def _apply_manual(self, pct: int, source: str = "UI", gpu_pct=None) -> bool:
+        cpu_pct = int(pct)
+        gpu_pct = cpu_pct if gpu_pct is None else int(gpu_pct)
+        if not (MIN_DUTY <= cpu_pct <= MAX_DUTY) or not (MIN_DUTY <= gpu_pct <= MAX_DUTY):
+            self._log(f"CPU/GPU 工作转速必须在 {MIN_DUTY}–{MAX_DUTY}% 之间。", "warn")
             return False
         st, tb, _ = self._request_fresh(2.5)
         if not st:
@@ -946,13 +990,14 @@ class FanEngine(threading.Thread):
 
         rec = self.state["tables"].setdefault(name, {})
         man_old = rec.get("manual")
+        gpu_old = _rec_gpu_manual(rec) if man_old is not None else None
         cur_resp = bool(tb.get("FanControlRespective")) if isinstance(tb, dict) else False
         if not (
             rec.get("backup")
             and man_old is not None
             and (
-                _same_curve(curve, _flat_curve(man_old))
-                or _partially_flat_curve(curve, man_old)
+                _same_curve(curve, _target_curve(man_old, gpu_old))
+                or _partially_flat_curve(curve, man_old, gpu_old)
             )
         ):
             # First time for this table, or somebody else changed the curve
@@ -971,32 +1016,40 @@ class FanEngine(threading.Thread):
         except (OSError, RuntimeError, ValueError) as exc:
             self._log(f"启用分表曲线失败（{exc}）；EC 可能不会跟随写入的曲线。", "warn")
 
-        target = _flat_curve(pct)
+        target = _target_curve(cpu_pct, gpu_pct)
+        label = (
+            f"整表固定占空比 {cpu_pct}%"
+            if cpu_pct == gpu_pct
+            else f"CPU {cpu_pct}% / GPU {gpu_pct}%"
+        )
         if not self._write_curve_verified(name, target):
             save_state(self.state, self.state_path)
             self._log(
-                f"警告：{name} 回读的曲线与目标 {pct}% 不一致，可能被其他程序改写；曲线备份已保留。",
+                f"警告：{name} 回读的曲线与目标（{label}）不一致，可能被其他程序改写；曲线备份已保留。",
                 "error",
             )
             return False
 
-        rec["manual"] = pct
+        rec["manual"] = cpu_pct
+        rec["manual_gpu"] = gpu_pct
         rec["manual_at"] = _now_iso()
         rec.pop("released_at", None)
-        self.state["settings"]["last_percent"] = pct
-        self._active_manual_pct = pct
-        self._seen_curves[name] = _flat_curve(pct)
+        self.state["settings"]["last_percent"] = cpu_pct
+        self.state["settings"]["last_gpu_percent"] = gpu_pct
+        self._active_manual_pct = cpu_pct
+        self._seen_curves[name] = target
         save_state(self.state, self.state_path)
         self._log(
-            f"{name} 已保存整表固定占空比 {pct}%（CPU/GPU 各 16 个温度点）。"
+            f"{name} 已保存{label}（CPU/GPU 各 16 个温度点）。"
             "EC 会平滑过渡，RPM 变化需要一些时间。"
         )
         return True
 
-    def _command_set_manual(self, pct: int) -> bool:
-        pct = int(pct)
-        if not (MIN_DUTY <= pct <= MAX_DUTY):
-            self._log(f"工作转速必须在 {MIN_DUTY}–{MAX_DUTY}% 之间。", "warn")
+    def _command_set_manual(self, pct: int, gpu_pct=None) -> bool:
+        cpu_pct = int(pct)
+        gpu_value = cpu_pct if gpu_pct is None else int(gpu_pct)
+        if not (MIN_DUTY <= cpu_pct <= MAX_DUTY) or not (MIN_DUTY <= gpu_value <= MAX_DUTY):
+            self._log(f"CPU/GPU 工作转速必须在 {MIN_DUTY}–{MAX_DUTY}% 之间。", "warn")
             return False
         st, tb, _ = self._request_fresh(2.0)
         if not st:
@@ -1005,10 +1058,13 @@ class FanEngine(threading.Thread):
         if not name:
             raise RuntimeError("未取到当前风扇表名")
         des = self.state["desired"]
-        des["manual_pct"] = pct
+        des["manual_pct"] = cpu_pct
+        # gpu_pct=None means sync-to-CPU; an explicit integer stays independent.
+        des["gpu_pct"] = None if gpu_pct is None else gpu_value
         des["table"] = name
         des["boost"] = False
-        self.state["settings"]["last_percent"] = pct
+        self.state["settings"]["last_percent"] = cpu_pct
+        self.state["settings"]["last_gpu_percent"] = gpu_value
         save_state(self.state, self.state_path)
         ok = self._apply_desired("user")
         self._log_pending_note()
@@ -1047,6 +1103,7 @@ class FanEngine(threading.Thread):
 
         des = self.state["desired"]
         pct = des.get("manual_pct")
+        gpu_pct = des.get("gpu_pct")
         # With the Type-C gate enabled, the last fixed speed is a power-mode
         # setting rather than a property of one table. After a reboot or when
         # Type-C returns, re-apply it to whichever table is active now.
@@ -1067,13 +1124,17 @@ class FanEngine(threading.Thread):
         curve = _curve_duties(tb) if tb and tb.get("Name") == name else None
         rec = self.state["tables"].get(name) or {}
         if pct is not None and des.get("table") == name:
+            target = _target_curve(int(pct), gpu_pct)
+            rec_gpu = _rec_gpu_manual(rec) if rec.get("manual") is not None else None
+            target_gpu = int(pct) if gpu_pct is None else int(gpu_pct)
             already = (
                 rec.get("manual") == int(pct)
+                and rec_gpu == target_gpu
                 and curve is not None
-                and _same_curve(curve, _flat_curve(int(pct)))
+                and _same_curve(curve, target)
             )
             if not already:
-                if not self._apply_manual(int(pct), source):
+                if not self._apply_manual(int(pct), source, gpu_pct):
                     return False
         if des.get("boost") is not None:
             cur = _sbool((self._status or {}).get("FanBoostEnable"))
@@ -1201,6 +1262,7 @@ class FanEngine(threading.Thread):
             bak = _backup_curve(rec)
             if bak is None:
                 rec.pop("manual", None)
+                rec.pop("manual_gpu", None)
                 tables.pop(n, None)
                 continue
             try:
@@ -1214,6 +1276,7 @@ class FanEngine(threading.Thread):
             except (OSError, RuntimeError, ValueError) as exc:
                 self._log(f"{prefix}：{n} 恢复分表开关失败（{exc}）。", "warn")
             rec.pop("manual", None)
+            rec.pop("manual_gpu", None)
             if keep_backups:
                 rec["released_at"] = _now_iso()
             else:
@@ -1226,12 +1289,14 @@ class FanEngine(threading.Thread):
         need_resync = False
         if rec is not None and rec.get("manual") is not None:
             bak = _backup_curve(rec)
+            cpu_man = int(rec["manual"])
+            gpu_man = _rec_gpu_manual(rec)
             if (
                 bak is not None
                 and active_curve is not None
                 and (
-                    _same_curve(active_curve, _flat_curve(int(rec["manual"])))
-                    or _partially_flat_curve(active_curve, int(rec["manual"]))
+                    _same_curve(active_curve, _target_curve(cpu_man, gpu_man))
+                    or _partially_flat_curve(active_curve, cpu_man, gpu_man)
                 )
             ):
                 final_active = bak
@@ -1240,6 +1305,7 @@ class FanEngine(threading.Thread):
                 if active_curve is not None:
                     rec["backup"] = _make_backup(active_curve, orig_resp.get(active_name, False))
                 rec.pop("manual", None)
+                rec.pop("manual_gpu", None)
                 if keep_backups:
                     rec["released_at"] = _now_iso()
                 else:
@@ -1262,6 +1328,7 @@ class FanEngine(threading.Thread):
             else:
                 if active_pop_after:
                     rec.pop("manual", None)
+                    rec.pop("manual_gpu", None)
                     if keep_backups:
                         rec["released_at"] = _now_iso()
                     else:
@@ -1355,6 +1422,7 @@ class FanEngine(threading.Thread):
                     save_state(self.state, self.state_path)
                 else:
                     des["manual_pct"] = None
+                    des["gpu_pct"] = None
                     des["table"] = None
                     save_state(self.state, self.state_path)
                     self._log(
@@ -1388,10 +1456,12 @@ class FanEngine(threading.Thread):
                     except (OSError, RuntimeError, ValueError) as exc:
                         self._log(f"结束手动固定时恢复分表开关失败：{exc}", "warn")
                     rec.pop("manual", None)
+                    rec.pop("manual_gpu", None)
                     self._active_manual_pct = None
                     dirty = True
                     if des.get("manual_pct") is not None:
                         des["manual_pct"] = None
+                        des["gpu_pct"] = None
                         des["table"] = None
                 if des.get("boost") is False:
                     des["boost"] = None
@@ -1412,6 +1482,7 @@ class FanEngine(threading.Thread):
         des = self.state["desired"]
         rec = self.state["tables"].get(name)
         man = rec.get("manual") if rec else None
+        man_gpu = _rec_gpu_manual(rec) if man is not None else None
         prev = self._seen_curves.get(name)
         if (
             not first
@@ -1419,20 +1490,28 @@ class FanEngine(threading.Thread):
             and not _same_curve(prev, curve)
             and man is not None
         ):
-            if not _same_curve(curve, _flat_curve(man)):
+            target = _target_curve(man, man_gpu)
+            if not _same_curve(curve, target):
                 if self.state["settings"].get("auto_reapply") and not boost and not safety:
+                    desc = (
+                        f"{man}%"
+                        if man == man_gpu
+                        else f"CPU {man}% / GPU {man_gpu}%"
+                    )
                     self._log(
-                        f"{name} 曲线被外部修改，按“自动重新固定”设置重新应用固定占空比 {man}%。",
+                        f"{name} 曲线被外部修改，按“自动重新固定”设置重新应用固定占空比 {desc}。",
                         "warn",
                     )
-                    self.cmds.put(("_auto_manual", int(man)))
+                    self.cmds.put(("_auto_manual", int(man), int(man_gpu)))
                 else:
                     orig_resp = _backup_respective(rec)
                     rec["backup"] = _make_backup(curve, orig_resp)
                     rec.pop("manual", None)
+                    rec.pop("manual_gpu", None)
                     self._active_manual_pct = None
                     if des.get("manual_pct") is not None:
                         des["manual_pct"] = None
+                        des["gpu_pct"] = None
                         des["table"] = None
                     try:
                         self._set_respective(name, orig_resp)
@@ -1447,12 +1526,18 @@ class FanEngine(threading.Thread):
 
         rec = self.state["tables"].get(name)
         man = rec.get("manual") if rec else None
+        man_gpu = _rec_gpu_manual(rec) if man is not None else None
         if des.get("manual_pct") is None and man is not None and not safety:
             des["manual_pct"] = int(man)
+            des["gpu_pct"] = int(man_gpu) if man_gpu != man else None
             des["table"] = name
             save_state(self.state, self.state_path)
 
-        if man is not None and not safety and _same_curve(curve, _flat_curve(man)):
+        if (
+            man is not None
+            and not safety
+            and _same_curve(curve, _target_curve(man, man_gpu))
+        ):
             self._active_manual_pct = int(man)
         else:
             self._active_manual_pct = None

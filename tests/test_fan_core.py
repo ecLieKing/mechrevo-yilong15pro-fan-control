@@ -48,8 +48,62 @@ class TypeCGateTests(unittest.TestCase):
         ):
             ok = self.engine._apply_desired("connect")
         self.assertTrue(ok)
-        self.engine._apply_manual.assert_called_once_with(80, "connect")
+        self.engine._apply_manual.assert_called_once_with(80, "connect", None)
         self.assertEqual(self.engine.state["desired"]["table"], "M2T1")
+
+    def test_reboot_on_type_c_reapplies_independent_gpu_speed(self):
+        self.engine.state["desired"] = {
+            "manual_pct": 80, "gpu_pct": 65, "table": "M1T1", "boost": False,
+        }
+        status = self.status("M2T1")
+        table = self.table("M2T1")
+        self.engine._apply_manual = mock.MagicMock(return_value=True)
+        with (
+            mock.patch.object(fan_core, "classify_power", return_value="type_c"),
+            mock.patch.object(self.engine, "_request_fresh", return_value=(status, table, True)),
+        ):
+            self.assertTrue(self.engine._apply_desired("connect"))
+        self.engine._apply_manual.assert_called_once_with(80, "connect", 65)
+        self.assertEqual(self.engine.state["desired"]["gpu_pct"], 65)
+
+    def test_command_set_manual_persists_sync_and_independent_gpu(self):
+        status = self.status("M1T1")
+        table = self.table("M1T1")
+        self.engine._apply_desired = mock.MagicMock(return_value=True)
+        with mock.patch.object(self.engine, "_request_fresh", return_value=(status, table, True)):
+            self.assertTrue(self.engine._command_set_manual(70, None))
+        self.assertEqual(self.engine.state["desired"]["manual_pct"], 70)
+        self.assertIsNone(self.engine.state["desired"]["gpu_pct"])
+        self.assertEqual(self.engine.state["settings"]["last_gpu_percent"], 70)
+
+        with mock.patch.object(self.engine, "_request_fresh", return_value=(status, table, True)):
+            self.assertTrue(self.engine._command_set_manual(70, 55))
+        self.assertEqual(self.engine.state["desired"]["manual_pct"], 70)
+        self.assertEqual(self.engine.state["desired"]["gpu_pct"], 55)
+        self.assertEqual(self.engine.state["settings"]["last_gpu_percent"], 55)
+
+    def test_apply_manual_writes_distinct_cpu_and_gpu_curves(self):
+        status = self.status("M1T1")
+        source = self.table("M1T1")
+        table = {
+            "Name": "M1T1",
+            "FanControlRespective": False,
+            "CPU": [{"Duty": v} for v in source["CPU"]],
+            "GPU": [{"Duty": v} for v in source["GPU"]],
+        }
+        self.engine._write_curve_verified = mock.MagicMock(return_value=True)
+        self.engine._set_respective = mock.MagicMock()
+        with (
+            mock.patch.object(self.engine, "_request_fresh", return_value=(status, table, True)),
+        ):
+            self.assertTrue(self.engine._apply_manual(80, "UI", 65))
+        expected = fan_core._target_curve(80, 65)
+        self.engine._write_curve_verified.assert_called_once_with("M1T1", expected)
+        rec = self.engine.state["tables"]["M1T1"]
+        self.assertEqual(rec["manual"], 80)
+        self.assertEqual(rec["manual_gpu"], 65)
+        self.assertEqual(self.engine.state["settings"]["last_percent"], 80)
+        self.assertEqual(self.engine.state["settings"]["last_gpu_percent"], 65)
 
     def test_reboot_on_dc_pauses_without_losing_last_speed(self):
         status = self.status("M2T1")
@@ -108,7 +162,7 @@ class TypeCGateTests(unittest.TestCase):
             mock.patch.object(self.engine, "_request_fresh", return_value=(status, table, True)),
         ):
             self.assertTrue(self.engine._apply_desired("power"))
-        self.engine._apply_manual.assert_called_once_with(80, "power")
+        self.engine._apply_manual.assert_called_once_with(80, "power", None)
 
     def test_poll_fetches_curve_every_ten_seconds(self):
         self.engine._ensure_monitor_stream = mock.MagicMock()

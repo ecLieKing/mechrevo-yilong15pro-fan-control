@@ -316,6 +316,7 @@ class FanGUI:
         self._closed = False
         self._destroyed = False
         self._slider_ready = False
+        self._desired_ui_key = None
         self._handle = None
         self._start_hidden = bool(start_hidden)
         self._tray = None
@@ -485,7 +486,7 @@ class FanGUI:
         control.pack(fill="x", padx=self._sp(16), pady=self._sp(10))
         target_row = tk.Frame(control, bg=CARD)
         target_row.pack(fill="x")
-        tk.Label(target_row, text="目标转速", font=self.f_section, bg=CARD, fg=TEXT).pack(side="left")
+        tk.Label(target_row, text="目标转速（CPU）", font=self.f_section, bg=CARD, fg=TEXT).pack(side="left")
         self.pct_lbl = tk.Label(target_row, text="80%", font=self.f_state, bg=CARD, fg=ACCENT)
         self.pct_lbl.pack(side="right")
         self.slider = FanSlider(
@@ -505,9 +506,32 @@ class FanGUI:
             b = self._small_button(presets, f"{v}", lambda v=v: self._set_slider(v))
             b.pack(side="left", padx=self._sp(2))
             self._preset_buttons.append(b)
+        self.var_gpu_sync = tk.BooleanVar(value=True)
+        self.cb_gpu_sync = tk.Checkbutton(
+            presets, text="GPU 同步", variable=self.var_gpu_sync,
+            command=self._on_gpu_sync_toggle,
+            bg=CARD, fg=TEXT, activebackground=CARD, activeforeground=TEXT,
+            selectcolor="#243140", font=self.f_sub, highlightthickness=0, bd=0,
+            cursor="hand2",
+        )
+        self.cb_gpu_sync.pack(side="right")
 
-        actions = tk.Frame(control, bg=CARD)
-        actions.pack(fill="x")
+        self.gpu_block = tk.Frame(control, bg=CARD)
+        gpu_row = tk.Frame(self.gpu_block, bg=CARD)
+        gpu_row.pack(fill="x")
+        tk.Label(gpu_row, text="GPU 目标转速", font=self.f_body, bg=CARD, fg=TEXT).pack(side="left")
+        self.gpu_pct_lbl = tk.Label(gpu_row, text="80%", font=self.f_body, bg=CARD, fg=ACCENT)
+        self.gpu_pct_lbl.pack(side="right")
+        self.gpu_slider = FanSlider(
+            self.gpu_block, MIN_DUTY, MAX_DUTY, value=80, command=self._on_gpu_slider,
+            height=self._sp(26),
+        )
+        self.gpu_slider.set(80)
+        self.gpu_slider.pack(fill="x", pady=(self._sp(1), 0))
+
+        self.actions = tk.Frame(control, bg=CARD)
+        self.actions.pack(fill="x")
+        actions = self.actions
         self.apply_btn = self._button(actions, "应用并保持", self._apply_manual, "accent")
         self.apply_btn.pack(side="left", fill="x", expand=True)
         self.boost_btn = self._button(actions, "开启强冷 100%", self._toggle_boost, "ghost")
@@ -516,7 +540,7 @@ class FanGUI:
         self.work_note.pack(anchor="w", pady=(self._sp(4), self._sp(1)))
         tk.Label(
             control,
-            text="固定当前模式的 CPU/GPU 曲线。供电切换后按设定恢复，EC 平滑调速需要一定时间。",
+            text="分别固定当前模式的 CPU/GPU 曲线；默认 GPU 与 CPU 同步，取消同步后可单独设置 GPU。供电切换后按设定恢复，EC 平滑调速需要一定时间。",
             font=self.f_sub, bg=CARD, fg=MUTED, anchor="w", justify="left",
             wraplength=self._sp(500),
         ).pack(fill="x", pady=(0, self._sp(6)))
@@ -700,7 +724,10 @@ class FanGUI:
 
     def _on_slider(self, value):
         try:
-            self.pct_lbl.configure(text=f"{int(round(float(value)))}%")
+            pct = int(round(float(value)))
+            self.pct_lbl.configure(text=f"{pct}%")
+            if self.var_gpu_sync.get():
+                self.gpu_pct_lbl.configure(text=f"{pct}%")
         except (TypeError, ValueError):
             pass
 
@@ -709,6 +736,34 @@ class FanGUI:
             return
         self.slider.set(value)
         self.pct_lbl.configure(text=f"{value}%")
+        if self.var_gpu_sync.get():
+            self.gpu_pct_lbl.configure(text=f"{value}%")
+
+    def _on_gpu_slider(self, value):
+        try:
+            self.gpu_pct_lbl.configure(text=f"{int(round(float(value)))}%")
+        except (TypeError, ValueError):
+            pass
+
+    def _show_gpu_slider(self, show: bool):
+        if show:
+            if not self.gpu_block.winfo_manager():
+                self.gpu_block.pack(fill="x", before=self.actions, pady=(0, self._sp(6)))
+                self.root.update_idletasks()
+                need_h = self.root.winfo_reqheight()
+                if self.root.winfo_height() < need_h:
+                    self.root.geometry(f"{self.root.winfo_width()}x{need_h}")
+        elif self.gpu_block.winfo_manager():
+            self.gpu_block.pack_forget()
+
+    def _on_gpu_sync_toggle(self):
+        sync = bool(self.var_gpu_sync.get())
+        self._show_gpu_slider(not sync)
+        if sync:
+            self.gpu_pct_lbl.configure(text=f"{self.slider.get()}%")
+        else:
+            enabled = self.snap and self.slider.enabled
+            self.gpu_slider.set_enabled(bool(enabled))
 
     def _apply_manual(self):
         try:
@@ -716,7 +771,15 @@ class FanGUI:
         except (TypeError, ValueError):
             pct = 80
         pct = max(MIN_DUTY, min(MAX_DUTY, pct))
-        self._send(("set_manual", pct))
+        if self.var_gpu_sync.get():
+            gpu_pct = None
+        else:
+            try:
+                gpu_pct = int(self.gpu_slider.get())
+            except (TypeError, ValueError):
+                gpu_pct = pct
+            gpu_pct = max(MIN_DUTY, min(MAX_DUTY, gpu_pct))
+        self._send(("set_manual", pct, gpu_pct))
 
     def _toggle_boost(self):
         st = self.snap.get("status") or {}
@@ -862,20 +925,24 @@ class FanGUI:
             )
         )
 
+        def curve_summary(values):
+            try:
+                numbers = [int(x) for x in values]
+                if len(set(numbers)) == 1:
+                    return f"{numbers[0]}% × {len(numbers)} 点"
+                return f"{min(numbers)}–{max(numbers)}% · {len(numbers)} 点"
+            except (TypeError, ValueError):
+                return f"{len(values)} 点"
+
         curve = d.get("curve")
         if isinstance(curve, dict) and curve.get("CPU"):
-            cpu_values = curve.get("CPU", [])
-            try:
-                numbers = [int(x) for x in cpu_values]
-                if len(set(numbers)) == 1:
-                    cpu_summary = f"{numbers[0]}% × {len(numbers)} 点"
-                else:
-                    cpu_summary = f"{min(numbers)}–{max(numbers)}% · {len(numbers)} 点"
-            except (TypeError, ValueError):
-                cpu_summary = f"{len(cpu_values)} 点"
+            cpu_summary = curve_summary(curve.get("CPU", []))
+            gpu_summary = curve_summary(curve.get("GPU", []))
             gpu_rpm = d.get("gpu_rpm")
             extra = f"GPU 风扇 {gpu_rpm} RPM" if gpu_rpm is not None else "GPU 风扇未检测到"
-            self.curve_lbl.configure(text=f"CPU 曲线  {cpu_summary}\n{extra}")
+            self.curve_lbl.configure(
+                text=f"CPU 曲线  {cpu_summary}\nGPU 曲线  {gpu_summary}\n{extra}"
+            )
         else:
             self.curve_lbl.configure(text="风扇曲线  —")
 
@@ -901,18 +968,44 @@ class FanGUI:
             if not self.var_autostart.get():
                 self._enable_autostart("检测到 Type-C 限定已开启，")
 
-        if not self._slider_ready:
-            pct = des.get("manual_pct") if des.get("manual_pct") is not None else s.get("last_percent", 80)
-            try:
-                pct = max(MIN_DUTY, min(MAX_DUTY, int(pct)))
-            except (TypeError, ValueError):
-                pct = 80
-            self.slider.set(pct)
-            self.pct_lbl.configure(text=f"{pct}%")
+        desired_key = (des.get("manual_pct"), des.get("gpu_pct"))
+        if desired_key != self._desired_ui_key:
+            self._desired_ui_key = desired_key
+            manual = des.get("manual_pct")
+            if manual is not None:
+                try:
+                    cpu_pct = max(MIN_DUTY, min(MAX_DUTY, int(manual)))
+                except (TypeError, ValueError):
+                    cpu_pct = 80
+                gpu_raw = des.get("gpu_pct")
+                sync = gpu_raw is None
+                try:
+                    gpu_pct = cpu_pct if sync else max(MIN_DUTY, min(MAX_DUTY, int(gpu_raw)))
+                except (TypeError, ValueError):
+                    gpu_pct = cpu_pct
+            else:
+                sync = True
+                try:
+                    cpu_pct = max(MIN_DUTY, min(MAX_DUTY, int(s.get("last_percent", 80))))
+                except (TypeError, ValueError):
+                    cpu_pct = 80
+                try:
+                    gpu_pct = max(MIN_DUTY, min(MAX_DUTY, int(s.get("last_gpu_percent", cpu_pct))))
+                except (TypeError, ValueError):
+                    gpu_pct = cpu_pct
+            self.slider.set(cpu_pct)
+            self.pct_lbl.configure(text=f"{cpu_pct}%")
+            self.gpu_slider.set(gpu_pct)
+            self.gpu_pct_lbl.configure(text=f"{gpu_pct}%")
+            self.var_gpu_sync.set(sync)
+            self._show_gpu_slider(not sync)
             self._slider_ready = True
 
         if des.get("manual_pct") is not None:
-            note = f"已设 {des['manual_pct']}%"
+            if des.get("gpu_pct") is None:
+                note = f"已设 {des['manual_pct']}%（GPU 同步）"
+            else:
+                note = f"已设 CPU {des['manual_pct']}% / GPU {des['gpu_pct']}%"
             if gate_on and not gate_allows:
                 note += "（等待 Type-C）"
             self.work_note.configure(text=note)
@@ -924,6 +1017,8 @@ class FanGUI:
         enabled = connected and not busy and not safety and not self.closing and not self._closed
         wstate = "normal" if enabled else "disabled"
         self.slider.set_enabled(enabled)
+        self.gpu_slider.set_enabled(enabled and not bool(self.var_gpu_sync.get()))
+        self.cb_gpu_sync.configure(state=wstate)
         self.apply_btn.configure(state=wstate)
         self.boost_btn.configure(state=wstate)
         self.restore_btn.configure(state="normal" if (enabled and d.get("has_backup")) else "disabled")
@@ -1032,9 +1127,10 @@ class FanGUI:
         self.closing = True
         try:
             self.slider.set_enabled(False)
+            self.gpu_slider.set_enabled(False)
         except tk.TclError:
             pass
-        for w in (self.apply_btn, self.boost_btn, self.restore_btn, self.oem_btn, self.exit_btn):
+        for w in (self.cb_gpu_sync, self.apply_btn, self.boost_btn, self.restore_btn, self.oem_btn, self.exit_btn):
             try:
                 w.configure(state="disabled")
             except tk.TclError:
