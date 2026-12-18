@@ -38,7 +38,9 @@
 - 默认关闭主窗口只最小化到托盘，程序继续运行，不触发退出还原。
 - 关闭“关闭窗口后最小化到托盘”后，点关闭按钮等同于退出程序；`退出时还原` 开启时会恢复曲线与强冷状态。
 - 开启“仅在 Type-C 供电时生效”会同时开启并要求保留“登录后静默启动”。要关闭自启动，需先取消 Type-C 限定。
-- 自启动采用双通道：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 和 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\MechrevoFanGUI.lnk`。任一入口被清理后仍可启动，程序启动时会补齐另一个入口。
+- 自启动状态保存在 `state.json` 的 `settings.autostart`。只检测到启动项不算启用，避免旧版残留导致新版误开机自启。
+- 入口为 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\MechrevoFanGUI.vbs` 加 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MechrevoFanGUI` 备份。VBS 同时检查 exe 与 `%LOCALAPPDATA%\MechrevoFanGUI\autostart.on`；软件目录被删或标记被删时，下次登录静默清理脚本、标记和注册表项，不弹错。
+- 旧版 `.lnk` 和直接指向 exe 的启动项会在程序启动时清理，并迁移到当前机制。
 - 正常退出后重新启动，Type-C 下会重新应用上次固定转速；圆口或电池下保持 OEM 或控制台自定义曲线。
 - 未退出程序直接重启电脑时，不执行关机前 EC 写入。设置和备份已实时保存，重启后由自启动实例按当前供电恢复：Type-C 应用固定转速，圆口或电池恢复原策略。
 - 如果强制重启中断了 CPU/GPU 曲线写入，只出现单边固定表时视为半写入状态，保留原备份并重新应用或恢复，不把残缺曲线当新基准。

@@ -66,7 +66,9 @@ fan_ctl.py
 - 正常退出且 `restore_on_exit=True` 会还原硬件，但不清除 `desired.manual_pct`；下次启动在 Type-C 下仍可自动应用。
 - 未退出直接重启时不挂关机钩子、不做关机前 EC 写入；依赖每次操作后的原子状态保存和启动时对账。
 - `only_type_c` 与登录自启动绑定：开启 Type-C 限定时自动启用自启动，限定开启期间禁止关闭自启动；旧配置启动后会自动补齐。否则重启后无人执行门控，OEM JSON 中的固定曲线可能留在圆口/电池模式。
-- 自启动写入两个独立入口：HKCU Run 和当前用户 Startup 文件夹 `.lnk`。`autostart_is_enabled()` 任一存在即为开；每次启动用 `autostart_set(True)` 刷新两个入口，修复路径变化或被清理的项。双入口同时触发时依赖 `MechrevoFanGUI.singleton` 互斥，第二个实例在 `--background` 下静默退出，不能再弹窗。
+- 自启动的唯一真相是 `settings.autostart`（默认 False）。`autostart_is_enabled()` 只表示文件是否存在，不能用于决定是否自启；`_init_autostart_var()` 必须读引擎 state，False 时调用 `autostart_set(False)` 清理旧入口。`--background` 启动时 `main()` 先检查 state，`autostart` 非 True 立即清理并退出，防止旧版残留拉起新版。
+- 实际入口：Startup 文件夹 `MechrevoFanGUI.vbs`（UTF-16 写，支持中文用户名路径）+ HKCU Run 指向 `wscript.exe //B //Nologo <vbs>` 备份 + `%LOCALAPPDATA%\MechrevoFanGUI\autostart.on` 标记。VBS 同时检查 exe 与标记；任一缺失时 `RegDelete` Run 值、删标记、删自身。不要改回直接指向 exe 的 Run 项或 `.lnk`，否则删除软件后会弹找不到目标。旧 `.lnk` 和旧 Run 值在 `autostart_set(True/False)` 中都会被覆盖或清理。
+- 双入口同时触发时依赖 `MechrevoFanGUI.singleton` 互斥，第二个实例在 `--background` 下静默退出。
 - 强制重启可能中断 CPU/GPU 两次曲线写入。`_partially_flat_curve()` 识别“一边已压平、一边仍是原曲线”的半写入状态，保留原备份，不把残缺曲线覆盖成新基准。
 
 ## Type-C 门控

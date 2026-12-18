@@ -238,6 +238,7 @@ def _default_state() -> dict:
             "last_percent": 80,
             "only_type_c": True,
             "minimize_to_tray": True,
+            "autostart": False,
         },
         "desired": _default_desired(),
         "tables": {},
@@ -276,7 +277,7 @@ def load_state(path=None) -> dict:
         return st
     settings = raw.get("settings")
     if isinstance(settings, dict):
-        for key in ("restore_on_exit", "auto_reapply", "only_type_c", "minimize_to_tray"):
+        for key in ("restore_on_exit", "auto_reapply", "only_type_c", "minimize_to_tray", "autostart"):
             if isinstance(settings.get(key), bool):
                 st["settings"][key] = settings[key]
         lp = settings.get("last_percent")
@@ -829,7 +830,7 @@ class FanEngine(threading.Thread):
             self._emit_state()
 
     def _set_setting(self, key: str, value):
-        if key not in ("auto_reapply", "restore_on_exit", "minimize_to_tray"):
+        if key not in ("auto_reapply", "restore_on_exit", "minimize_to_tray", "autostart"):
             return
         value = bool(value)
         self.state["settings"][key] = value
@@ -838,6 +839,7 @@ class FanEngine(threading.Thread):
             "auto_reapply": "切换性能模式后自动在新风扇表上重新固定",
             "restore_on_exit": "退出时还原本次改动",
             "minimize_to_tray": "关闭主窗口时最小化到托盘",
+            "autostart": "登录后静默启动",
         }[key]
         self._log(f"设置：{label} → {'开' if value else '关'}")
 

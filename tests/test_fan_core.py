@@ -125,6 +125,14 @@ class TypeCGateTests(unittest.TestCase):
             mock.call(2.0, with_table=True),
         ])
 
+    def test_autostart_state_defaults_false_and_requires_explicit_true(self):
+        path = Path(self.tmp.name) / "autostart-state.json"
+        self.assertFalse(fan_core.load_state(path)["settings"]["autostart"])
+        state = fan_core.load_state(path)
+        state["settings"]["autostart"] = True
+        self.assertTrue(fan_core.save_state(state, path))
+        self.assertTrue(fan_core.load_state(path)["settings"]["autostart"])
+
     def test_normal_exit_restore_keeps_remembered_speed(self):
         class FakeConn:
             closed = False
