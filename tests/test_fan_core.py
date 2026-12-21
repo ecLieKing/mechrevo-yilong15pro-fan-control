@@ -1104,6 +1104,52 @@ class AdaptiveTempTests(EngineTestBase):
         self.assertEqual(off_cpu, 20)
 
 
+class ModeLabelTests(EngineTestBase):
+    def _snapshot_with(self, effective):
+        self.engine._status = self.status("M1T1")
+        self.engine._table = self.table("M1T1", effective)
+        self.engine.state["tables"]["M1T1"] = {
+            "applied": {**effective, "kind": "temp", "at": "2026-12-21 18:00:00"},
+        }
+        self.engine.connected = True
+        self.engine._power_kind = "type_c"
+        self.engine._gate_allowed = True
+        self.engine._topic = mock.MagicMock(return_value={})
+        with mock.patch.object(fan_core, "read_gpu_temperatures", return_value=(45, 45)):
+            return self.engine.snapshot()
+
+    def test_fixed_only_reports_fixed_mode_even_with_idle_target(self):
+        fixed_curve = fan_core._fixed_min_curve(OFFICIAL, 40)
+        self.engine.state["desired"]["fixed"] = {"enabled": True, "percent": 40}
+        self.engine.state["desired"]["temp"].update({
+            "enabled": True, "cpu_target": 60, "gpu_target": 60,
+            "offset_cpu": 0, "offset_gpu": 0,
+        })
+        snap = self._snapshot_with(fixed_curve)
+        self.assertEqual(snap["mode"], "fixed")
+
+    def test_raising_target_reports_temp_mode(self):
+        fixed_curve = fan_core._fixed_min_curve(OFFICIAL, 40)
+        effective = _offset_curve(fixed_curve, OFFICIAL, 6, 0)
+        self.engine.state["desired"]["fixed"] = {"enabled": True, "percent": 40}
+        self.engine.state["desired"]["temp"].update({
+            "enabled": True, "cpu_target": 60, "gpu_target": 60,
+            "offset_cpu": 6, "offset_gpu": 0,
+        })
+        snap = self._snapshot_with(effective)
+        self.assertEqual(snap["mode"], "temp")
+
+    def test_fixed_disabled_with_idle_target_still_reports_temp(self):
+        effective = _offset_curve(OFFICIAL, OFFICIAL, 0, 0)
+        self.engine.state["desired"]["fixed"] = {"enabled": False, "percent": 40}
+        self.engine.state["desired"]["temp"].update({
+            "enabled": True, "cpu_target": 60, "gpu_target": 60,
+            "offset_cpu": 0, "offset_gpu": 0,
+        })
+        snap = self._snapshot_with(effective)
+        self.assertEqual(snap["mode"], "temp")
+
+
 class PollIntervalTests(EngineTestBase):
     def test_idle_hidden_uses_slow_interval(self):
         self.engine._ui_visible = False

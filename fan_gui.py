@@ -57,13 +57,13 @@ AUTOSTART_MARKER_NAME = "autostart.on"
 UI_PUMP_MS = 200
 HIDDEN_PUMP_MS = 500
 
-BG = "#0f1318"
-CARD = "#171c23"
-CARD_DARK = "#0b1016"
-BORDER = "#2a333f"
-TEXT = "#e6edf3"
-MUTED = "#8b98a5"
-ACCENT = "#3cc8d8"
+BG = "#0b1016"
+CARD = "#151c25"
+CARD_DARK = "#080c11"
+BORDER = "#293646"
+TEXT = "#e9f2fa"
+MUTED = "#8c9bad"
+ACCENT = "#46d3e6"
 ACCENT_DIM = "#2a8c99"
 GOOD = "#4ade80"
 WARN = "#f5b942"
@@ -675,6 +675,25 @@ class FanGUI:
         except tk.TclError:
             pass
 
+    def _paint_header_strip(self, event=None):
+        c = self.header_strip
+        width = int(event.width if event is not None else c.winfo_width())
+        height = int(c.winfo_height()) or 2
+        c.delete("all")
+        if width <= 1:
+            return
+        start = (70, 211, 230)
+        end = (41, 54, 70)
+        steps = max(8, min(120, width // 12))
+        for i in range(steps):
+            x0 = width * i // steps
+            x1 = width * (i + 1) // steps
+            t = i / max(1, steps - 1)
+            color = "#%02x%02x%02x" % tuple(
+                round(start[j] + (end[j] - start[j]) * t) for j in range(3)
+            )
+            c.create_rectangle(x0, 0, x1, height, fill=color, outline=color)
+
     def _card(self, parent):
         return tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER, bd=0)
 
@@ -683,21 +702,37 @@ class FanGUI:
             bg, fg, abg, afg = ACCENT, "#062126", "#5ad9e7", "#062126"
         else:
             bg, fg, abg, afg = "#232c37", "#dbe6f0", "#2f3b49", "#ffffff"
-        return tk.Button(
+        btn = tk.Button(
             parent, text=text, command=command, font=self.f_btn,
             bg=bg, fg=fg, activebackground=abg, activeforeground=afg,
             relief="flat", bd=0, highlightthickness=0, cursor="hand2",
             padx=self._sp(13), pady=self._sp(6), disabledforeground="#5c6876",
         )
+        btn.bind(
+            "<Enter>",
+            lambda _e, b=btn, c=abg: (
+                b.configure(bg=c) if str(b["state"]) != "disabled" else None
+            ),
+        )
+        btn.bind("<Leave>", lambda _e, b=btn, c=bg: b.configure(bg=c))
+        return btn
 
     def _small_button(self, parent, text, command):
-        return tk.Button(
+        btn = tk.Button(
             parent, text=text, command=command, font=self.f_smallbtn,
             bg="#202833", fg="#c9d7e4", activebackground="#2c3846",
             activeforeground=TEXT, relief="flat", bd=0, highlightthickness=0,
             padx=self._sp(7), pady=self._sp(2), cursor="hand2",
             disabledforeground="#4f5b68",
         )
+        btn.bind(
+            "<Enter>",
+            lambda _e, b=btn: (
+                b.configure(bg="#2c3846") if str(b["state"]) != "disabled" else None
+            ),
+        )
+        btn.bind("<Leave>", lambda _e, b=btn: b.configure(bg="#202833"))
+        return btn
 
     def _temp_block(self, parent, caption):
         block = tk.Frame(parent, bg=CARD)
@@ -767,6 +802,13 @@ class FanGUI:
         )
         self.conn_lbl.pack(side="right")
 
+        self.header_strip = tk.Canvas(
+            main, height=max(2, self._sp(2)), bg=BG,
+            highlightthickness=0, bd=0,
+        )
+        self.header_strip.pack(fill="x", pady=(self._sp(7), 0))
+        self.header_strip.bind("<Configure>", self._paint_header_strip)
+
         # ---- compact state strip (fan state left / CPU + GPU0 + GPU1 right)
         status_card = self._card(main)
         status_card.pack(fill="x", pady=(self._sp(6), 0))
@@ -777,6 +819,8 @@ class FanGUI:
         state_block.grid(row=0, column=0, sticky="w")
         state_row = tk.Frame(state_block, bg=CARD)
         state_row.pack(fill="x")
+        self.mode_bar = tk.Frame(state_row, bg=ACCENT, width=self._sp(3))
+        self.mode_bar.pack(side="left", fill="y", padx=(0, self._sp(9)), pady=self._sp(5))
         self.mode_lbl = tk.Label(state_row, text="—", font=self.f_state, bg=CARD, fg=TEXT)
         self.mode_lbl.pack(side="left")
         self.busy_lbl = tk.Label(state_row, text="", font=self.f_sub, bg=CARD, fg=ACCENT)
@@ -1098,7 +1142,16 @@ class FanGUI:
                 text = "自定义曲线已保存。"
                 color = ACCENT
         elif (d.get("temp_control") or {}).get("enabled"):
-            text = "未保存自定义曲线；目标温度控制以本模式官方基准曲线为下限动态调整。"
+            tc = d.get("temp_control") or {}
+            fx = d.get("fixed") or {}
+            idle = not (int(tc.get("offset_cpu", 0)) or int(tc.get("offset_gpu", 0)))
+            if fx.get("enabled") and idle:
+                text = (
+                    f"未保存自定义曲线；固定最低转速 {int(fx.get('percent', 40))}% 生效中，"
+                    "目标温度控制暂未需要提速。"
+                )
+            else:
+                text = "未保存自定义曲线；目标温度控制以本模式官方基准曲线为下限动态调整。"
         else:
             text = "未应用自定义曲线；编辑器当前显示本模式官方基准曲线。"
         fixed = d.get("fixed") or {}
@@ -1108,11 +1161,17 @@ class FanGUI:
         self._set(self.curve_state_lbl, text=text, fg=color)
         tc = d.get("temp_control") or {}
         if tc.get("enabled"):
-            self._set(
-                self.temp_overlay_lbl,
-                text="目标温度控制已启用：当前模式曲线作为其基准，动态提速叠加在基准之上。",
-                fg=WARN,
+            off = int(tc.get("offset_cpu", 0)) + int(tc.get("offset_gpu", 0))
+            fx = d.get("fixed") or {}
+            fx_note = ""
+            if fx.get("enabled"):
+                fx_note = f" 固定最低转速 {int(fx.get('percent', 40))}% 同时生效。"
+            text = (
+                "目标温度控制正在提速：动态偏移叠加在基准之上。"
+                if off > 0
+                else "目标温度控制已启用（当前偏移 0%，暂未需要提速）。"
             )
+            self._set(self.temp_overlay_lbl, text=text + fx_note, fg=WARN)
         else:
             self._set(self.temp_overlay_lbl, text="")
 
@@ -1850,6 +1909,14 @@ class FanGUI:
             parts = [slot.get("label") or self.selected_table]
             parts.append("当前生效" if slot.get("active") else "切换到该模式后生效")
             parts.append("已自定义" if slot.get("has_custom") else "原厂曲线")
+            if slot.get("active"):
+                fx = d.get("fixed") or {}
+                if fx.get("enabled"):
+                    parts.append(f"固定 {int(fx.get('percent', 40))}%")
+                tc = d.get("temp_control") or {}
+                off = int(tc.get("offset_cpu", 0)) + int(tc.get("offset_gpu", 0))
+                if tc.get("enabled") and off > 0:
+                    parts.append(f"目标温度 +{off}%")
             source = slot.get("official_source")
             if source == "oem_file":
                 parts.append("基准读取自原厂文件")
@@ -1987,11 +2054,23 @@ class FanGUI:
             )
         elif mode == "temp":
             baseline = "本模式自定义曲线" if self._desired_curve_for(d) else "本模式官方基准曲线"
+            fx = d.get("fixed") or {}
+            fx_note = ""
+            if fx.get("enabled"):
+                fx_note = f" · 固定最低转速 {int(fx.get('percent', 40))}% 同时生效"
             text = (
                 "目标温度控制中",
                 ACCENT,
                 f"基准：{baseline} · 目标 CPU {tc.get('cpu_target')}°C / GPU {tc.get('gpu_target')}°C · "
-                f"动态偏移 CPU +{tc.get('offset_cpu', 0)}% / GPU +{tc.get('offset_gpu', 0)}%（{power_label}）。",
+                f"动态偏移 CPU +{tc.get('offset_cpu', 0)}% / GPU +{tc.get('offset_gpu', 0)}%（{power_label}）{fx_note}。",
+            )
+        elif mode == "fixed":
+            pct = int((d.get("fixed") or {}).get("percent", 40))
+            baseline = "本模式自定义曲线" if self._desired_curve_for(d) else "本模式官方基准曲线"
+            text = (
+                "固定最低转速保持中",
+                ACCENT,
+                f"基准：{baseline} · 低于 {pct}% 的点抬到 {pct}%，更高的点保持原值（{power_label}）。",
             )
         elif mode == "curve":
             text = (
@@ -2006,6 +2085,7 @@ class FanGUI:
             text = ("跟随原厂曲线", GOOD, hint)
 
         self._set(self.mode_lbl, text=text[0], fg=text[1])
+        self._set(self.mode_bar, bg=text[1])
         self._set(self.mode_hint, text=text[2])
         if not connected and d.get("error"):
             self._set(self.mode_hint, text=str(d.get("error"))[:160])
@@ -2030,7 +2110,8 @@ class FanGUI:
         mode_short = {
             "offline": "未连接", "protection": "固件保护中", "boost": "原厂强冷 100%",
             "paused": "暂停（等待允许的供电）", "curve": "自定义曲线保持中",
-            "temp": "目标温度控制中", "auto": "跟随原厂曲线",
+            "fixed": "固定最低转速保持中", "temp": "目标温度控制中",
+            "auto": "跟随原厂曲线",
         }.get(mode, mode)
         mode_title = (d.get("mode_info") or {}).get("title") or "—"
         self._set(

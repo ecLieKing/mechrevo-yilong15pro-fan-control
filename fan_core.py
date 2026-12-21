@@ -1161,6 +1161,15 @@ class FanEngine(threading.Thread):
         allowed = power_allowed(power_kind, policy)
         has_policy = _desired_active(des)
         applying = applied is not None and curve is not None and _same_curve(curve, applied)
+        fixed_des = des.get("fixed") or _default_fixed()
+        fixed_on = bool(fixed_des.get("enabled"))
+        temp_on = bool(temp_des.get("enabled"))
+        # A target-temperature loop that currently needs no extra speed does
+        # not own the mode; the effective policy is the fixed minimum duty.
+        temp_raising = temp_on and (
+            _clamp_int(_to_int(temp_des.get("offset_cpu")) or 0, 0, 100) > 0
+            or _clamp_int(_to_int(temp_des.get("offset_gpu")) or 0, 0, 100) > 0
+        )
 
         if not self.connected:
             mode = "offline"
@@ -1170,7 +1179,11 @@ class FanEngine(threading.Thread):
             mode = "boost"
         elif has_policy and not allowed:
             mode = "paused"
-        elif applying and temp_des.get("enabled"):
+        elif applying and temp_raising:
+            mode = "temp"
+        elif applying and fixed_on:
+            mode = "fixed"
+        elif applying and temp_on:
             mode = "temp"
         elif applying:
             mode = "curve"
