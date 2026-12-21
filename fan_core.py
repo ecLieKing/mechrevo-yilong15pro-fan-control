@@ -1076,15 +1076,27 @@ class FanEngine(threading.Thread):
             rec = self.state["tables"].get(table) or {}
             custom = _desired_curve_for(des, table)
             active = table == active_name
-            official, source = self._floor_for_table(
-                table, rec, live_curve if active else None
-            )
+            # Read the OEM table at most once per slot: its curve may be the
+            # fallback baseline and its temperature points drive the labels.
+            oem = None
+            if not active or active_points is None:
+                oem = read_oem_table(table, self.oem_dir)
+            bak = _backup_curve(rec)
+            if bak is not None:
+                official, source = bak, "backup"
+            elif active and live_curve is not None:
+                official, source = live_curve, "live"
+            elif oem is not None:
+                official = {"CPU": oem["CPU"], "GPU": oem["GPU"]}
+                source = "oem_file"
+            else:
+                official, source = None, "unknown"
             if active and active_points is not None:
                 points, levels = active_points, active_levels
+            elif oem is not None:
+                points, levels = oem["temp_points"], oem["levels"]
             else:
-                oem = read_oem_table(table, self.oem_dir)
-                points = oem["temp_points"] if oem else None
-                levels = oem["levels"] if oem else None
+                points, levels = None, None
             meta = TABLE_META.get(table, ("", table, 0))
             slots.append({
                 "table": table,

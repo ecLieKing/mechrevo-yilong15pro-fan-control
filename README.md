@@ -2,7 +2,7 @@
 
 面向**机械革命双显三模机型**的 Windows 风扇控制工具，用于解决 **Type-C（USB-C PD）供电时风扇调度过于保守，导致电脑卡顿、掉帧**的问题。
 
-从 v3.0.0 起，界面重新设计为三个页签；v3.1.0 再加入“固定最低转速”和“自适应目标温度”两种模式：
+从 v3.0.0 起，界面重新设计为三个页签；v3.1.0 再加入“固定最低转速”和“自适应目标温度”两种模式；v3.2.0 在曲线图上叠加琥珀色“实际生效”曲线，并降低托盘隐藏时的界面开销：
 
 - **按操作模式分别保存曲线**：游戏模式（M1T*）、办公模式（M2T*）、狂暴模式（M3T*）、自定义模式（M4T*）各有自己的原厂风扇表与默认曲线，可在曲线页选择“游戏1 / 办公1 / 狂暴1 / 自定义1…”分别编辑并保存；非当前模式只保存，切换到该模式后自动应用；
 - **自定义风扇曲线**：分别编辑 CPU / GPU 各 16 个温度档位的占空比，**每个点都不得低于该模式自己的官方基准曲线**（编辑器里以虚线显示官方下限，拖动时自动钳制，默认值即官方曲线）；办公模式 9 档（最高 55%）、游戏/自定义 10 档（最高 95%）、狂暴 11 档（最高 100%），不会互相串用；
@@ -49,7 +49,7 @@
 3. **曲线调节**页：
    - 顶部为“游戏1 游戏2 / 办公1 办公2 / 狂暴1 狂暴2 / 自定义1–5”槽位条：`●` 表示当前生效模式，`◆` 表示该模式已保存自定义曲线。
    - 左侧为 CPU、右侧为 GPU 风扇曲线。横轴是该模式风扇表的温度档位（办公 9 档、游戏/自定义 10 档、狂暴 11 档），纵轴为占空比 0–100%。
-   - 实线为草稿曲线，虚线为该模式官方基准（下限）。拖动节点只能落在官方基准之上；按“官方基准 / 温和 +10 / 性能 +20 / 全速 100”可一键生成预设后再微调。
+   - 实线为草稿曲线，虚线为该模式官方基准（下限），琥珀色点线为当前实际生效的曲线（来自实时风扇表；该槽位未生效时不显示）。拖动节点只能落在官方基准之上；按“官方基准 / 温和 +10 / 性能 +20 / 全速 100”可一键生成预设后再微调。
    - 当前模式点击“应用自定义曲线并保持”会立即写入硬件；非当前模式按钮变为“保存自定义曲线（切换到该模式后生效）”，只保存到 `state.json`，不会提前改写其他模式的风扇表。
    - 曲线下方“固定最低转速”滑块 + 按钮：开启后把当前曲线中低于该百分比的地方抬到该值，更高的地方不变；再点一次可关闭并恢复原曲线。
 4. **目标温度**页：
@@ -107,6 +107,8 @@
 - GPU0/GPU1 温度最多每 2 秒读取一次，复用同一轮询节奏
 - 目标温度控制仅在温度越界时写入，并且两次写入至少间隔 4 秒
 - 窗口可见时每 200ms 处理一次界面消息，最小化到托盘后降到 500ms
+- 托盘隐藏时只保留最新状态快照、不重绘控件，从托盘显示时一次性刷新
+- 模式槽位按钮、固定转速按钮只在文本/颜色变化时更新；每个槽位的 OEM 表每次快照最多读取一次
 - 不扫描网卡等无关硬件，不使用第三方运行时
 
 ## 从源码打包
@@ -126,7 +128,7 @@ python -m pip install pyinstaller
 
 ## English
 
-Windows fan control utility for the MECHREVO Yilong 15 Pro (GM5HG7A), intended for MECHREVO dual-GPU, triple-mode laptops. It addresses stuttering and frame drops on Type-C / USB-C PD power caused by overly conservative fan scheduling. Since v3.0.0 it keeps a separate custom curve for each operating-mode fan table (gaming M1T*, office M2T*, turbo M3T*, custom M4T*), clamps every point to that mode's own official baseline, and applies inactive modes only after they become active. v3.1.0 adds a fixed-minimum duty mode (raise only the low points to a target percentage) and an adaptive target-temperature mode (EMA-smoothed samples with ramp-limited up/down steps). It also provides a closed-loop target-temperature mode and per-power-source policies (round jack / Type-C / battery). Tested only with MECHREVO Control Center 5.17.51.15. It controls fans through the OEM `GCUService` local interface and does not bypass the Type-C power limit.
+Windows fan control utility for the MECHREVO Yilong 15 Pro (GM5HG7A), intended for MECHREVO dual-GPU, triple-mode laptops. It addresses stuttering and frame drops on Type-C / USB-C PD power caused by overly conservative fan scheduling. Since v3.0.0 it keeps a separate custom curve for each operating-mode fan table (gaming M1T*, office M2T*, turbo M3T*, custom M4T*), clamps every point to that mode's own official baseline, and applies inactive modes only after they become active. v3.1.0 adds a fixed-minimum duty mode (raise only the low points to a target percentage) and an adaptive target-temperature mode (EMA-smoothed samples with ramp-limited up/down steps). v3.2.0 overlays the live effective curve on the chart and skips UI redraws while the window is hidden in the tray. It also provides a closed-loop target-temperature mode and per-power-source policies (round jack / Type-C / battery). Tested only with MECHREVO Control Center 5.17.51.15. It controls fans through the OEM `GCUService` local interface and does not bypass the Type-C power limit.
 
 ## 文档
 

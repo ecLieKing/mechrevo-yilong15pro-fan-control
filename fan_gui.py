@@ -338,6 +338,7 @@ class CurveEditor(tk.Canvas):
         self.n = 10
         self.floor = [0] * CURVE_POINTS
         self.values = [0] * CURVE_POINTS
+        self.actual = None
         self.labels = ["-"] * CURVE_POINTS
         self.active_idx = 0
         self.dragging = None
@@ -422,6 +423,26 @@ class CurveEditor(tk.Canvas):
             x = self._x(i, w, left, right)
             yf = self._y(self.floor[i], h, top, bottom)
             self.create_oval(x - r, yf - r, x + r, yf + r, outline=FLOOR_COLOR, width=1)
+
+        # Currently effective curve (live fan table): amber dotted line.
+        if self.actual is not None:
+            act_pts = []
+            for i in range(self.n):
+                act_pts.extend([
+                    self._x(i, w, left, right),
+                    self._y(self.actual[i], h, top, bottom),
+                ])
+            self.create_line(
+                *act_pts, fill=WARN, width=1.8, dash=(1, 3),
+                capstyle=tk.ROUND, joinstyle=tk.ROUND,
+            )
+            ar = self._sp(2.6)
+            for i in range(self.n):
+                x = self._x(i, w, left, right)
+                y = self._y(self.actual[i], h, top, bottom)
+                self.create_rectangle(
+                    x - ar, y - ar, x + ar, y + ar, outline=WARN, width=1
+                )
 
         line_color = ACCENT if self.enabled else "#465565"
         val_pts = []
@@ -517,13 +538,20 @@ class CurveEditor(tk.Canvas):
         self._draw()
         self._notify()
 
-    def set_data(self, floor, values, labels, n: int):
+    def set_data(self, floor, values, labels, n: int, actual=None):
         fl = [max(0, min(100, int(v))) for v in list(floor)[:CURVE_POINTS]]
         fl += [0] * (CURVE_POINTS - len(fl))
         vals = [max(0, min(100, int(v))) for v in list(values)[:CURVE_POINTS]]
         vals += fl[len(vals):]
         self.floor = fl
         self.values = [max(self.floor[i], vals[i]) for i in range(CURVE_POINTS)]
+        if isinstance(actual, list) and len(actual) >= CURVE_POINTS:
+            self.actual = [
+                max(self.floor[i], max(0, min(100, int(actual[i]))))
+                for i in range(CURVE_POINTS)
+            ]
+        else:
+            self.actual = None
         self.labels = list(labels)[:CURVE_POINTS]
         self.labels += ["-"] * (CURVE_POINTS - len(self.labels))
         self.n = max(2, min(CURVE_POINTS, int(n)))
@@ -569,6 +597,7 @@ class FanGUI:
 
         self._controls_enabled = False
         self.draft = {"CPU": [0] * CURVE_POINTS, "GPU": [0] * CURVE_POINTS}
+        self.draft_actual = {"CPU": None, "GPU": None}
         self.draft_floor = {"CPU": [0] * CURVE_POINTS, "GPU": [0] * CURVE_POINTS}
         self._curve_labels = {"CPU": ["-"] * CURVE_POINTS, "GPU": ["-"] * CURVE_POINTS}
         self._curve_n = {"CPU": 10, "GPU": 10}
@@ -576,6 +605,8 @@ class FanGUI:
         self.drafts = {}
         self.dirty_tables = set()
         self._slot_sig = {}
+        self._slot_btn_state = {}
+        self._slot_info_text = None
         self._loaded_slot = None
         self.draft_loaded = False
         self._temp_targets_loaded = False
@@ -584,6 +615,7 @@ class FanGUI:
         self._adaptive_pending = None
         self._fixed_dirty = False
         self._fixed_pending = None
+        self._fixed_btn_text = None
 
         self._build()
         if engine is None:
@@ -875,6 +907,9 @@ class FanGUI:
             legend = tk.Frame(head, bg=CARD)
             legend.pack(side="right")
             tk.Label(legend, text="— 草稿", font=self.f_sub, bg=CARD, fg=ACCENT).pack(side="left")
+            tk.Label(legend, text="┈ 实际生效", font=self.f_sub, bg=CARD, fg=WARN).pack(
+                side="left", padx=(self._sp(10), 0)
+            )
             tk.Label(legend, text="┄ 官方基准", font=self.f_sub, bg=CARD, fg=FLOOR_COLOR).pack(
                 side="left", padx=(self._sp(10), 0)
             )
@@ -985,6 +1020,7 @@ class FanGUI:
             editor.set_data(
                 self.draft_floor[fan], self.draft[fan],
                 self._curve_labels[fan], self._curve_n[fan],
+                self.draft_actual.get(fan),
             )
             editor.set_enabled(bool(self._controls_enabled))
 
@@ -1535,7 +1571,9 @@ class FanGUI:
             text = "更新固定转速"
         else:
             text = "开启固定最低转速"
-        self.fixed_btn.configure(text=text)
+        if text != self._fixed_btn_text:
+            self.fixed_btn.configure(text=text)
+            self._fixed_btn_text = text
 
     def _on_fixed_slider(self, value):
         self.fixed_pct_lbl.configure(text=f"{int(value)}%")
@@ -1775,8 +1813,12 @@ class FanGUI:
                 bg, fg, border = "#161d25", GOOD, BORDER
             else:
                 bg, fg, border = "#161d25", "#9fb2c4", BORDER
-            btn.configure(text=text, bg=bg, fg=fg, highlightbackground=border)
+            state = (text, bg, fg, border)
+            if self._slot_btn_state.get(table) != state:
+                btn.configure(text=text, bg=bg, fg=fg, highlightbackground=border)
+                self._slot_btn_state[table] = state
         slot = self._selected_slot(d) or {}
+        info = ""
         if slot:
             parts = [slot.get("label") or self.selected_table]
             parts.append("当前生效" if slot.get("active") else "切换到该模式后生效")
@@ -1786,9 +1828,10 @@ class FanGUI:
                 parts.append("基准读取自原厂文件")
             elif source == "unknown":
                 parts.append("官方基准未知")
-            self.slot_info_lbl.configure(text=" · ".join(parts))
-        else:
-            self.slot_info_lbl.configure(text="")
+            info = " · ".join(parts)
+        if info != self._slot_info_text:
+            self.slot_info_lbl.configure(text=info)
+            self._slot_info_text = info
 
     def _sync_curve_draft(self, d: dict, force: bool = False):
         active = self._active_table(d)
@@ -1803,6 +1846,7 @@ class FanGUI:
         official = slot.get("official")
         if not self._valid_curve(official):
             self.draft_loaded = False
+            self.draft_actual = {"CPU": None, "GPU": None}
             for fan in ("CPU", "GPU"):
                 self.curve_detail[fan].configure(
                     text="该模式暂无官方基准数据：请切换到该模式读取一次后再编辑。"
@@ -1820,6 +1864,17 @@ class FanGUI:
         want_custom = None
         if self._valid_curve(custom):
             want_custom = self._clamp_to(custom, floor)
+        actual = None
+        if slot.get("active"):
+            live = d.get("curve")
+            if self._valid_curve(live):
+                actual = live
+            elif self._valid_curve(d.get("applied_curve")):
+                actual = d.get("applied_curve")
+        self.draft_actual = {
+            "CPU": list(actual["CPU"]) if actual else None,
+            "GPU": list(actual["GPU"]) if actual else None,
+        }
         sig = (
             sel,
             bool(slot.get("active")),
@@ -1828,6 +1883,8 @@ class FanGUI:
             n_by["CPU"], n_by["GPU"],
             tuple(want_custom["CPU"]) if want_custom else None,
             tuple(want_custom["GPU"]) if want_custom else None,
+            tuple(actual["CPU"]) if actual else None,
+            tuple(actual["GPU"]) if actual else None,
         )
         if not force and sig == self._slot_sig.get(sel) and self._loaded_slot == sel:
             self._refresh_slot_buttons()
@@ -1853,6 +1910,10 @@ class FanGUI:
         if not isinstance(d, dict):
             return
         self.snap = d
+        if not self.closing and self.root.state() in ("withdrawn", "iconic"):
+            # Hidden in the tray / minimized: keep the latest snapshot only.
+            # The full UI render runs once when the window is shown again.
+            return
         connected = bool(d.get("connected"))
         busy = bool(d.get("busy"))
         mode = d.get("mode") or "offline"
@@ -2116,6 +2177,8 @@ class FanGUI:
             self.root.focus_force()
         except tk.TclError:
             pass
+        if self.snap and not self._closed:
+            self.root.after_idle(lambda: self._apply_state(self.snap))
 
     def _pump(self):
         try:
