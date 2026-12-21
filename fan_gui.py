@@ -614,6 +614,7 @@ class FanGUI:
         self.selected_table = None
         self.edit_source = None
         self.selected_profile = None
+        self._source_pinned = False
         self._profile_ui_sig = None
         self._source_btn_state = {}
         self.drafts = {}
@@ -1083,6 +1084,7 @@ class FanGUI:
         ).pack(fill="x", pady=(self._sp(5), 0))
 
     def _select_source(self, source: str):
+        self._source_pinned = True
         if source == self.edit_source:
             return
         self.edit_source = source
@@ -2214,14 +2216,22 @@ class FanGUI:
         self._refresh_curve_details()
         self._refresh_slot_buttons()
 
-    def _apply_state(self, d: dict):
+    def _apply_state(self, d: dict, force: bool = False):
         if not isinstance(d, dict):
             return
         self.snap = d
-        if not self.closing and self.root.state() in ("withdrawn", "iconic"):
+        if not force and not self.closing and self.root.state() in ("withdrawn", "iconic"):
             # Hidden in the tray / minimized: keep the latest snapshot only.
             # The full UI render runs once when the window is shown again.
             return
+        if not self._source_pinned:
+            current = d.get("source")
+            if current in POWER_KEYS and current != self.edit_source:
+                self.edit_source = current
+                self.selected_profile = None
+                self._temp_targets_loaded = False
+                self._fixed_dirty = False
+                self._profile_ui_sig = None
         connected = bool(d.get("connected"))
         busy = bool(d.get("busy"))
         mode = d.get("mode") or "offline"
@@ -2524,7 +2534,8 @@ class FanGUI:
         except tk.TclError:
             pass
         if self.snap and not self._closed:
-            self.root.after_idle(lambda: self._apply_state(self.snap))
+            snap = self.snap
+            self.root.after(80, lambda: self._apply_state(snap, force=True))
 
     def _pump(self):
         try:
