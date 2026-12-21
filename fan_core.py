@@ -90,6 +90,8 @@ TEMP_GPU_DEFAULT = 75
 # has time to ramp and the OEM table JSON is not rewritten every poll.
 TEMP_WRITE_INTERVAL = 4.0
 TEMP_LOG_INTERVAL = 12.0
+# While hidden in the tray with no active policy, poll less often.
+IDLE_POLL_INTERVAL = 10.0
 # Adaptive mode smooths the temperature samples (EMA) and caps the offset
 # change per EC write, so fans glide instead of jumping between speeds.
 ADAPTIVE_SMOOTHING = 0.5
@@ -310,13 +312,26 @@ def _desired_active(des: dict) -> bool:
 
 
 def _desired_curve_for(des: dict, name):
-    """Saved custom curve for one fan table (or None = follow OEM curve)."""
+    """Saved custom curve for one fan table (or None = follow OEM curve).
+
+    State curves are validated when loaded/saved, so this read path avoids
+    converting 32 duties to int every poll.
+    """
     if not isinstance(des, dict) or not name:
         return None
     curves = des.get("curves")
     if not isinstance(curves, dict):
         return None
-    return _clean_curve_dict(curves.get(name))
+    curve = curves.get(name)
+    if not isinstance(curve, dict):
+        return None
+    cpu = curve.get("CPU")
+    gpu = curve.get("GPU")
+    if not isinstance(cpu, list) or not isinstance(gpu, list):
+        return None
+    if len(cpu) != CURVE_POINTS or len(gpu) != CURVE_POINTS:
+        return None
+    return curve
 
 
 def _clamp_target(value, default: int) -> int:
@@ -499,7 +514,7 @@ def read_oem_table(name: str, base_dir=None):
     key = str(path)
     cached = _OEM_TABLE_CACHE.get(key)
     if cached is not None and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
-        return copy.deepcopy(cached[2])
+        return cached[2]
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, UnicodeDecodeError):
@@ -522,11 +537,16 @@ def read_oem_table(name: str, base_dir=None):
         "GPU": curve["GPU"],
         "temp_points": points,
         "levels": levels,
+        "up_temps": {
+            "CPU": [p.get("UpT") for p in points["CPU"]],
+            "GPU": [p.get("UpT") for p in points["GPU"]],
+        },
         "respective": bool(raw.get("FanControlRespective")),
         "mtime": stat.st_mtime,
     }
     _OEM_TABLE_CACHE[key] = (stat.st_mtime, stat.st_size, data)
-    return copy.deepcopy(data)
+    # Callers treat this as read-only; avoid a deepcopy on every 2s poll.
+    return data
 
 
 def table_label(name) -> str:
@@ -978,6 +998,8 @@ class FanEngine(threading.Thread):
         self._temp_last_log = 0.0
         self._temp_smooth = {}
         self._temp_trend = {}
+        self._points_cache = None
+        self._ui_visible = True
 
     # ------------------------------------------------------------------ emit
 
@@ -1023,14 +1045,18 @@ class FanEngine(threading.Thread):
         return self.state["settings"].get("power_policy") or _default_power_policy()
 
     def _active_table_points(self):
-        """Temp points / active level count of the current live table."""
+        """Temp points / levels / up-temps of the current live table."""
+        table = self._table
         name = (self._status or {}).get("FAN_TableName")
-        if not name or not isinstance(self._table, dict) or self._table.get("Name") != name:
-            return None, None
+        if not name or not isinstance(table, dict) or table.get("Name") != name:
+            return None, None, None
+        cached = self._points_cache
+        if cached is not None and cached[0] is table:
+            return cached[1], cached[2], cached[3]
         points = {}
         levels = {}
         for fan in ("CPU", "GPU"):
-            pts = self._table.get(fan)
+            pts = table.get(fan)
             arr = []
             if isinstance(pts, list):
                 for p in pts[:CURVE_POINTS]:
@@ -1042,17 +1068,12 @@ class FanEngine(threading.Thread):
                         })
             points[fan] = arr
             levels[fan] = _active_levels(arr)
-        return points, levels
-
-    @staticmethod
-    def _up_temps(points):
-        if not isinstance(points, dict):
-            return None
-        out = {}
-        for fan in ("CPU", "GPU"):
-            arr = points.get(fan) or []
-            out[fan] = [_to_int(p.get("UpT")) if isinstance(p, dict) else None for p in arr]
-        return out
+        up_temps = {
+            "CPU": [p.get("UpT") for p in points["CPU"]],
+            "GPU": [p.get("UpT") for p in points["GPU"]],
+        }
+        self._points_cache = (table, points, levels, up_temps)
+        return points, levels, up_temps
 
     def _floor_for_table(self, name, rec=None, live=None):
         """Official baseline (floor) of one table and where it came from."""
@@ -1070,7 +1091,7 @@ class FanEngine(threading.Thread):
     def _slot_entries(self, active_name, live_curve):
         """Per fan table slot data for the mode/profile selector."""
         des = self.state["desired"]
-        active_points, active_levels = self._active_table_points()
+        active_points, active_levels, active_up = self._active_table_points()
         slots = []
         for table in MODE_TABLE_SLOTS:
             rec = self.state["tables"].get(table) or {}
@@ -1092,11 +1113,12 @@ class FanEngine(threading.Thread):
             else:
                 official, source = None, "unknown"
             if active and active_points is not None:
-                points, levels = active_points, active_levels
+                levels, up_temps = active_levels, active_up
             elif oem is not None:
-                points, levels = oem["temp_points"], oem["levels"]
+                levels = oem["levels"]
+                up_temps = oem.get("up_temps")
             else:
-                points, levels = None, None
+                levels, up_temps = None, None
             meta = TABLE_META.get(table, ("", table, 0))
             slots.append({
                 "table": table,
@@ -1107,11 +1129,11 @@ class FanEngine(threading.Thread):
                 "short_label": table_short_label(table),
                 "active": active,
                 "has_custom": custom is not None,
-                "custom": copy.deepcopy(custom),
-                "official": copy.deepcopy(official),
+                "custom": custom,
+                "official": official,
                 "official_source": source,
-                "levels": copy.deepcopy(levels),
-                "up_temps": self._up_temps(points),
+                "levels": levels,
+                "up_temps": up_temps,
             })
         return slots
 
@@ -1155,7 +1177,7 @@ class FanEngine(threading.Thread):
         else:
             mode = "auto"
 
-        temp_points, levels = self._active_table_points()
+        temp_points, levels, _active_up = self._active_table_points()
         if temp_points is None:
             levels = {"CPU": 10, "GPU": 10}
 
@@ -1421,7 +1443,7 @@ class FanEngine(threading.Thread):
                     if self._stop_evt.is_set():
                         break
                     now = time.time()
-                    if now - self._last_poll >= self.poll_interval:
+                    if now - self._last_poll >= self._current_poll_interval():
                         self._poll()
                         self._last_poll = time.time()
                         if not self._stop_evt.is_set():
@@ -1453,6 +1475,13 @@ class FanEngine(threading.Thread):
             if kind == "quit":
                 self._stop_evt.set()
                 return True
+            if kind == "visibility":
+                visible = bool(item[1])
+                if visible and not self._ui_visible:
+                    # Refresh immediately when the window is shown again.
+                    self._last_poll = 0.0
+                self._ui_visible = visible
+                continue
             if kind == "set_setting":
                 key = item[1]
                 value = item[2]
@@ -1552,6 +1581,17 @@ class FanEngine(threading.Thread):
         save_state(self.state, self.state_path)
         self._log(f"设置：在{POWER_LABELS.get(source, source)}时应用控制 → {'开' if value else '关'}")
         return self._apply_desired("gate")
+
+    def _current_poll_interval(self) -> float:
+        """Poll less often when tray-hidden and nothing needs closed-loop control."""
+        if not self._ui_visible:
+            des = self.state.get("desired") or {}
+            active = _desired_active(des) or _sbool(
+                (self._status or {}).get("FanBoostEnable")
+            )
+            if not active:
+                return IDLE_POLL_INTERVAL
+        return self.poll_interval
 
     def _poll(self, emit: bool = True):
         now = time.time()

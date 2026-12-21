@@ -594,6 +594,8 @@ class FanGUI:
         self._tray_exit_event = threading.Event()
         self._autostart_guard_done = False
         self._pending_settings = {}
+        self._ui_cache = {}
+        self._last_visibility = None
 
         self._controls_enabled = False
         self.draft = {"CPU": [0] * CURVE_POINTS, "GPU": [0] * CURVE_POINTS}
@@ -656,6 +658,22 @@ class FanGUI:
         self.f_mono = tkfont.Font(family=yahei, size=8)
 
     # -------------------------------------------------------------- widgets
+
+    def _set(self, widget, **kw):
+        """Configure a widget only when at least one option actually changes."""
+        key = str(widget)
+        cache = self._ui_cache.get(key)
+        if cache is None:
+            cache = {}
+            self._ui_cache[key] = cache
+        changes = {k: v for k, v in kw.items() if cache.get(k) != v}
+        if not changes:
+            return
+        cache.update(changes)
+        try:
+            widget.configure(**changes)
+        except tk.TclError:
+            pass
 
     def _card(self, parent):
         return tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER, bd=0)
@@ -1037,8 +1055,9 @@ class FanGUI:
                 temp_txt = f"低温基准 {lbl}"
             elif idx > 0 and lbl:
                 temp_txt = f"{lbl}"
-            self.curve_detail[fan].configure(
-                text=f"点 {idx + 1}/{self._curve_n[fan]}  ·  {temp_txt}  ·  草稿 {val}%  ·  官方下限 {flo}%"
+            self._set(
+                self.curve_detail[fan],
+                text=f"点 {idx + 1}/{self._curve_n[fan]}  ·  {temp_txt}  ·  草稿 {val}%  ·  官方下限 {flo}%",
             )
         self._refresh_curve_status()
 
@@ -1086,15 +1105,16 @@ class FanGUI:
         if fixed.get("enabled"):
             pct = int(fixed.get("percent", 40))
             text = (text + " " if text else "") + f"固定最低转速 {pct}%。"
-        self.curve_state_lbl.configure(text=text, fg=color)
+        self._set(self.curve_state_lbl, text=text, fg=color)
         tc = d.get("temp_control") or {}
         if tc.get("enabled"):
-            self.temp_overlay_lbl.configure(
+            self._set(
+                self.temp_overlay_lbl,
                 text="目标温度控制已启用：当前模式曲线作为其基准，动态提速叠加在基准之上。",
                 fg=WARN,
             )
         else:
-            self.temp_overlay_lbl.configure(text="")
+            self._set(self.temp_overlay_lbl, text="")
 
     # ------------------------------------------------------------- temp page
 
@@ -1229,7 +1249,7 @@ class FanGUI:
 
     def _on_target_slider(self, fan: str, value: int):
         w = self._temp_widgets[fan]
-        w["target_lbl"].configure(text=f"目标 {int(value)}°C")
+        self._set(w["target_lbl"], text=f"目标 {int(value)}°C")
         self._temp_dirty = True
         self._refresh_temp_status(self.snap or {})
 
@@ -1240,11 +1260,13 @@ class FanGUI:
             self._temp_dirty = False
             self._temp_widgets["CPU"]["slider"].set(int(tc.get("cpu_target", TEMP_CPU_DEFAULT)))
             self._temp_widgets["GPU"]["slider"].set(int(tc.get("gpu_target", TEMP_GPU_DEFAULT)))
-            self._temp_widgets["CPU"]["target_lbl"].configure(
-                text=f"目标 {int(tc.get('cpu_target', TEMP_CPU_DEFAULT))}°C"
+            self._set(
+                self._temp_widgets["CPU"]["target_lbl"],
+                text=f"目标 {int(tc.get('cpu_target', TEMP_CPU_DEFAULT))}°C",
             )
-            self._temp_widgets["GPU"]["target_lbl"].configure(
-                text=f"目标 {int(tc.get('gpu_target', TEMP_GPU_DEFAULT))}°C"
+            self._set(
+                self._temp_widgets["GPU"]["target_lbl"],
+                text=f"目标 {int(tc.get('gpu_target', TEMP_GPU_DEFAULT))}°C",
             )
         elif self._temp_pending is not None:
             want_cpu, want_gpu = self._temp_pending
@@ -1261,7 +1283,7 @@ class FanGUI:
                 slider = self._temp_widgets[fan]["slider"]
                 if slider.get() != target:
                     slider.set(target)
-                self._temp_widgets[fan]["target_lbl"].configure(text=f"目标 {target}°C")
+                self._set(self._temp_widgets[fan]["target_lbl"], text=f"目标 {target}°C")
         self._refresh_temp_status(d)
 
     @staticmethod
@@ -1289,15 +1311,16 @@ class FanGUI:
 
         for fan, cur, off in (("CPU", cpu_temp, cpu_off), ("GPU", gpu_temp, gpu_off)):
             w = self._temp_widgets[fan]
-            w["cur_lbl"].configure(text=str(cur) if cur else "—")
+            self._set(w["cur_lbl"], text=str(cur) if cur else "—")
             target = w["slider"].get()
             line, color = self._temp_status_line(cur, target, off)
-            w["status_lbl"].configure(text=line, fg=color)
+            self._set(w["status_lbl"], text=line, fg=color)
 
         mode_info = d.get("mode_info") or {}
         base_kind = "自定义曲线" if self._desired_curve_for(d) else "官方基准曲线"
-        self.temp_base_lbl.configure(
-            text=f"当前基准：{mode_info.get('title') or '—'} · {base_kind}"
+        self._set(
+            self.temp_base_lbl,
+            text=f"当前基准：{mode_info.get('title') or '—'} · {base_kind}",
         )
         enabled = bool(tc.get("enabled"))
         adaptive = bool(tc.get("adaptive"))
@@ -1319,23 +1342,27 @@ class FanGUI:
                 suffix = " · 尚未连接"
                 color = MUTED
             tag = "（自适应）" if adaptive else ""
-            self.temp_mode_lbl.configure(
+            self._set(
+                self.temp_mode_lbl,
                 text=f"已启用{tag} · 基准：{baseline} · 目标 CPU {tc.get('cpu_target', TEMP_CPU_DEFAULT)}°C / GPU {tc.get('gpu_target', TEMP_GPU_DEFAULT)}°C{suffix}",
                 fg=color,
             )
-            self.temp_apply_btn.configure(text="更新目标温度")
-            self.temp_applied_lbl.configure(
-                text=f"动态偏移  CPU +{cpu_off}%  ·  GPU +{gpu_off}%"
+            self._set(self.temp_apply_btn, text="更新目标温度")
+            self._set(
+                self.temp_applied_lbl,
+                text=f"动态偏移  CPU +{cpu_off}%  ·  GPU +{gpu_off}%",
             )
         else:
             if adaptive:
-                self.temp_mode_lbl.configure(
-                    text="自适应模式已开启；启用目标温度控制后按平滑策略运行。", fg=ACCENT
+                self._set(
+                    self.temp_mode_lbl,
+                    text="自适应模式已开启；启用目标温度控制后按平滑策略运行。",
+                    fg=ACCENT,
                 )
             else:
-                self.temp_mode_lbl.configure(text="尚未启用目标温度控制。", fg=MUTED)
-            self.temp_apply_btn.configure(text="启用目标温度控制")
-            self.temp_applied_lbl.configure(text="")
+                self._set(self.temp_mode_lbl, text="尚未启用目标温度控制。", fg=MUTED)
+            self._set(self.temp_apply_btn, text="启用目标温度控制")
+            self._set(self.temp_applied_lbl, text="")
 
     # --------------------------------------------------------- settings page
 
@@ -1848,8 +1875,9 @@ class FanGUI:
             self.draft_loaded = False
             self.draft_actual = {"CPU": None, "GPU": None}
             for fan in ("CPU", "GPU"):
-                self.curve_detail[fan].configure(
-                    text="该模式暂无官方基准数据：请切换到该模式读取一次后再编辑。"
+                self._set(
+                    self.curve_detail[fan],
+                    text="该模式暂无官方基准数据：请切换到该模式读取一次后再编辑。",
                 )
                 self.editors[fan].set_enabled(False)
             self._refresh_slot_buttons()
@@ -1926,7 +1954,8 @@ class FanGUI:
         gate_allows = bool(d.get("gate_allows"))
         s = d.get("settings") or {}
 
-        self.conn_lbl.configure(
+        self._set(
+            self.conn_lbl,
             text="● 已连接" if connected else "● 未连接",
             fg=GOOD if connected else BAD,
         )
@@ -1976,15 +2005,18 @@ class FanGUI:
                 hint = f"当前为{power_label}，该供电未勾选；仅在已勾选的供电类型下应用设定。"
             text = ("跟随原厂曲线", GOOD, hint)
 
-        self.mode_lbl.configure(text=text[0], fg=text[1])
-        self.mode_hint.configure(text=text[2])
+        self._set(self.mode_lbl, text=text[0], fg=text[1])
+        self._set(self.mode_hint, text=text[2])
         if not connected and d.get("error"):
-            self.mode_hint.configure(text=str(d.get("error"))[:160])
+            self._set(self.mode_hint, text=str(d.get("error"))[:160])
 
-        self.busy_lbl.configure(text="正在退出并还原…" if self.closing else (d.get("busy") or ""))
+        self._set(
+            self.busy_lbl,
+            text="正在退出并还原…" if self.closing else (d.get("busy") or ""),
+        )
 
         def setv(lbl, v):
-            lbl.configure(text="—" if v is None else str(v))
+            self._set(lbl, text="—" if v is None else str(v))
 
         setv(self.m_temp, d.get("cpu_temp"))
         setv(self.m_gpu0, 0 if d.get("gpu0_temp") is None else d.get("gpu0_temp"))
@@ -2001,7 +2033,8 @@ class FanGUI:
             "temp": "目标温度控制中", "auto": "跟随原厂曲线",
         }.get(mode, mode)
         mode_title = (d.get("mode_info") or {}).get("title") or "—"
-        self.meta_lbl.configure(
+        self._set(
+            self.meta_lbl,
             text=(
                 f"供电      {power_label}\n"
                 f"操作模式  {mode_title}\n"
@@ -2025,7 +2058,8 @@ class FanGUI:
             for slot in d.get("slots") or []
             if slot.get("has_custom")
         ]
-        self.curve_lbl.configure(
+        self._set(
+            self.curve_lbl,
             text=(
                 f"当前曲线  {self._curve_summary(d.get('curve'))}\n"
                 f"官方基准  {self._curve_summary(d.get('official_curve'))}\n"
@@ -2036,9 +2070,12 @@ class FanGUI:
             )
         )
         if d.get("has_backup"):
-            self.backup_lbl.configure(text=f"原曲线备份：{d.get('backup_saved_at') or '未知时间'}")
+            self._set(
+                self.backup_lbl,
+                text=f"原曲线备份：{d.get('backup_saved_at') or '未知时间'}",
+            )
         else:
-            self.backup_lbl.configure(text="原曲线备份：无")
+            self._set(self.backup_lbl, text="原曲线备份：无")
 
         # ---- power policy + behavior checkboxes (keep pending user intent)
         policy = d.get("power_policy") or s.get("power_policy") or {}
@@ -2107,12 +2144,14 @@ class FanGUI:
         slot = self._selected_slot(d) or {}
         slot_ok = self._valid_curve(slot.get("official"))
         sel_active = bool(slot.get("active")) or self.selected_table == table
-        self.apply_curve_btn.configure(
+        self._set(
+            self.apply_curve_btn,
             text=("应用自定义曲线并保持" if sel_active
                   else "保存自定义曲线（切换到该模式后生效）"),
             state=wstate if slot_ok else "disabled",
         )
-        self.restore_btn.configure(
+        self._set(
+            self.restore_btn,
             text="恢复当前模式原曲线",
             state="normal" if (
                 enabled and slot_ok and (
@@ -2122,34 +2161,38 @@ class FanGUI:
                 )
             ) else "disabled",
         )
-        self.oem_btn.configure(state=wstate if sel_active else "disabled")
-        self.boost_btn.configure(
+        self._set(self.oem_btn, state=wstate if sel_active else "disabled")
+        self._set(
+            self.boost_btn,
             text="关闭强冷" if str(be) == "1" else "开启强冷 100%",
             state=wstate,
         )
-        self.boost_btn.configure(state=wstate)
         for b in self._preset_buttons:
-            b.configure(state=wstate if slot_ok else "disabled")
+            self._set(b, state=wstate if slot_ok else "disabled")
         self.editors["CPU"].set_enabled(enabled and slot_ok)
         self.editors["GPU"].set_enabled(enabled and slot_ok)
         for fan in ("CPU", "GPU"):
             self._temp_widgets[fan]["slider"].set_enabled(enabled)
         self.fixed_slider.set_enabled(enabled)
-        self.fixed_btn.configure(state=wstate)
-        self.cb_adaptive.configure(state=wstate)
+        self._set(self.fixed_btn, state=wstate)
+        self._set(self.cb_adaptive, state=wstate)
         temp_enabled = bool(tc.get("enabled"))
-        self.temp_apply_btn.configure(state=wstate)
-        self.temp_stop_btn.configure(state="normal" if (enabled and temp_enabled) else "disabled")
+        self._set(self.temp_apply_btn, state=wstate)
+        self._set(
+            self.temp_stop_btn,
+            state="normal" if (enabled and temp_enabled) else "disabled",
+        )
 
         cstate = "normal" if (connected and not busy and not self.closing and not self._closed) else "disabled"
         for cb in (self.cb_restore, self.cb_auto, self.cb_bg,
                    self.cb_allow_ac, self.cb_allow_typec, self.cb_allow_battery):
-            cb.configure(state=cstate)
-        self.cb_autostart.configure(
-            state="normal" if (not self.closing and not self._closed) else "disabled"
+            self._set(cb, state=cstate)
+        self._set(
+            self.cb_autostart,
+            state="normal" if (not self.closing and not self._closed) else "disabled",
         )
-        self.restore_all_btn.configure(state=cstate)
-        self.exit_btn.configure(state="normal" if not self.closing else "disabled")
+        self._set(self.restore_all_btn, state=cstate)
+        self._set(self.exit_btn, state="normal" if not self.closing else "disabled")
 
     def _append_log(self, ts, level, text):
         try:
@@ -2206,6 +2249,14 @@ class FanGUI:
             self._tray_exit_event.clear()
             if not self.closing:
                 self._on_close()
+
+        try:
+            visible = self.root.state() not in ("withdrawn", "iconic")
+        except tk.TclError:
+            visible = False
+        if visible != self._last_visibility:
+            self._last_visibility = visible
+            self._send(("visibility", visible))
 
         if self._closed:
             self._stop_tray()

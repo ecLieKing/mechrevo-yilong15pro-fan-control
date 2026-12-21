@@ -1104,5 +1104,27 @@ class AdaptiveTempTests(EngineTestBase):
         self.assertEqual(off_cpu, 20)
 
 
+class PollIntervalTests(EngineTestBase):
+    def test_idle_hidden_uses_slow_interval(self):
+        self.engine._ui_visible = False
+        self.engine.state["desired"] = fan_core._default_desired()
+        self.assertEqual(
+            self.engine._current_poll_interval(), fan_core.IDLE_POLL_INTERVAL
+        )
+        self.engine._ui_visible = True
+        self.assertEqual(self.engine._current_poll_interval(), fan_core.POLL_INTERVAL)
+
+    def test_hidden_with_policy_stays_fast(self):
+        self.engine._ui_visible = False
+        self.engine.state["desired"]["curves"]["M1T1"] = _flat_curve(40)
+        self.assertEqual(self.engine._current_poll_interval(), fan_core.POLL_INTERVAL)
+
+    def test_visibility_command_updates_flag_without_connection(self):
+        self.engine._ui_visible = True
+        self.engine.cmds.put(("visibility", False))
+        self.engine._drain_commands()
+        self.assertFalse(self.engine._ui_visible)
+
+
 if __name__ == "__main__":
     unittest.main()

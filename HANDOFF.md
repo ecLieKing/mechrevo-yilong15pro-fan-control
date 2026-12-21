@@ -1,10 +1,17 @@
 # 交接说明
 
-本文对应 **v3.2.0**（按操作模式分表保存曲线 + 固定最低转速 + 自适应目标温度 + 实际生效曲线叠加 + 三页签界面）。先看“快速接手”和“不能破坏的约束”，再看具体实现。
+本文对应 **v3.2.1**（按操作模式分表保存曲线 + 固定最低转速 + 自适应目标温度 + 实际生效曲线叠加 + 三页签界面）。先看“快速接手”和“不能破坏的约束”，再看具体实现。
 
 ## 1. 项目做什么
 
 机械革命双显三模机型用 Type-C（USB-C PD）或电池供电时，原厂风扇调度偏保守，容易在温度上来后卡顿。本工具通过原厂 `GCUService` 的本机 MQTT 接口调整 CPU/GPU 风扇曲线，不解除功耗限制，不直接写 EC。
+
+v3.2.1 新增（性能）：
+
+- 快照去重：OEM 表缓存不再每次 `deepcopy`；活动表温度点/档位/标签按 `self._table` 对象缓存；槽位直接复用缓存引用；`_desired_curve_for()` 读路径不再逐点 `int()`。
+- GUI 控件写入缓存 `_set()`：按控件记录最近一次 text/fg/state，仅变化时调用 Tk `configure`。
+- `("visibility", bool)` 命令：GUI 在托盘隐藏/显示时通知引擎；隐藏且没有任何控制策略时使用 `IDLE_POLL_INTERVAL = 10.0`，重新显示立即补一次轮询；有曲线/目标温度/固定最低转速/强冷时仍 2 秒。
+- 最新基准（300 次）：`snapshot()` 1.33 → 0.46 ms；隐藏 `_apply_state()` 2.45 → ~0 ms；可见 3.01 → 0.19 ms。
 
 v3.2.0 新增：
 
@@ -50,7 +57,7 @@ v2.0.0 已有：
    python -m unittest discover -s tests -v
    ```
 
-   当前应有 **77 个测试**（含按表曲线、OEM 表读取、状态 v4 迁移、固定最低转速、自适应限幅）。如果 Python 缺 `tkinter`，`tests/test_autostart.py` 会被跳过，不能算完整验证。
+   当前应有 **80 个测试**（含按表曲线、OEM 表读取、状态 v4 迁移、固定最低转速、自适应限幅、隐藏空闲轮询）。如果 Python 缺 `tkinter`，`tests/test_autostart.py` 会被跳过，不能算完整验证。
 
 2. 读 `fan_core.py` 的 `FanEngine.snapshot()`、`_command_save_curve()`、`_apply_curve()`、`_apply_desired()`、`_evaluate()`、`_temp_control_step()`、`_restore_original()` / `_restore_all()`、`_restore_manual_overrides()`、`_restore_for_exit()`。这些函数覆盖主要状态机。
 
@@ -360,10 +367,13 @@ fan_ctl.py / fan.cmd
 
 `_poll()` 每 2 秒只发 `GETSTATUS`；完整曲线每 10 秒发一次 `GET_FAN_SPEED_CURVE_SETTING`。GPU0/GPU1 通过 `gpu_temp.py` 的 Windows D3DKMT 接口读取，`FanEngine._refresh_gpu_temps()` 缓存 2 秒，不新增第三方依赖。目标温度复用 2 秒轮询采样温度，仅在偏移变化且距上次写入 ≥4 秒时才写曲线。
 
-GUI 侧（v3.2.0）：
-- 托盘隐藏时 `_apply_state()` 仅记录 `self.snap` 并返回，显示窗口时由 `_show_window()` 触发一次完整渲染；日志仍实时追加。
-- `_refresh_slot_buttons()` / `_refresh_fixed_button()` 缓存上次文本与颜色，只在变化时调用 `configure`。
-- `_slot_entries()` 每个槽位最多读取一次 OEM JSON（同一份数据同时用于官方基准与温度标签）。
+GUI 侧（v3.2.x）：
+- 托盘隐藏/最小化时 `_apply_state()` 仅记录 `self.snap` 并返回，显示窗口时由 `_show_window()` 触发一次完整渲染；日志仍实时追加。
+- `_set()` 统一缓存控件选项，`_refresh_slot_buttons()` / `_refresh_fixed_button()` 另有独立缓存，只在变化时 `configure`。
+- `_slot_entries()` 每个槽位最多读取一次 OEM JSON；OEM 缓存与活动表温度点均为只读复用，不再逐次深拷贝。
+- `_pump()` 检测 `root.state()` 变化并发送 `("visibility", bool)`；引擎据此在隐藏空闲时把轮询降到 10 秒，显示时立即刷新。
+
+性能基准（300 次循环，本机 Python 3.13）：`snapshot()` 约 0.46 ms；可见状态 `_apply_state()` 约 0.19 ms；隐藏状态约 0.001 ms。
 
 不要恢复 1 秒全量轮询、120ms 常驻 UI 泵、每 2 秒写 EC，或引入第三方监控库、网卡温度扫描、高频 WMI 查询。
 
@@ -474,3 +484,4 @@ git diff --check
 | v3.0.0 | 待提交 | 按操作模式/档位（`FAN_TableName`）分别保存与应用曲线、只读 OEM 表基准、曲线页模式选择条、按表草稿、恢复当前模式/全部模式、状态 v4 迁移 |
 | v3.1.0 | 待提交 | 固定最低转速（低点抬到目标百分比、高点不变）、自适应目标温度（EMA 平滑 + 升/降速限幅）、对应界面与测试 |
 | v3.2.0 | 待提交 | 曲线图叠加实际生效曲线（琥珀色点线）、托盘隐藏时跳过重绘、槽位/按钮更新缓存、OEM 表读取去重 |
+| v3.2.1 | 待提交 | 快照去重与控件写入缓存、隐藏空闲轮询降到 10 秒、显示时立即刷新；80 项测试 |
