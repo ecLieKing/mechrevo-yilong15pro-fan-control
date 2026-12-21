@@ -1,10 +1,18 @@
 # 交接说明
 
-本文对应 **v3.2.2**（按操作模式分表保存曲线 + 固定最低转速 + 自适应目标温度 + 实际生效曲线叠加 + 三页签界面）。先看“快速接手”和“不能破坏的约束”，再看具体实现。
+本文对应 **v4.0.0**（按供电独立挡位 + 固定最低转速 + 自适应目标温度 + 实际生效曲线叠加 + 三页签界面）。先看“快速接手”和“不能破坏的约束”，再看具体实现。
 
 ## 1. 项目做什么
 
 机械革命双显三模机型用 Type-C（USB-C PD）或电池供电时，原厂风扇调度偏保守，容易在温度上来后卡顿。本工具通过原厂 `GCUService` 的本机 MQTT 接口调整 CPU/GPU 风扇曲线，不解除功耗限制，不直接写 EC。
+
+v4.0.0 新增：
+
+- 状态 **v5**：`desired.sources` 下按 `ac`（240W）、`type_c`（PD 100W）、`battery` 分别保存挡位列表 `profiles`、当前挡位 `profile`、固定最低转速与目标温度；`desired.curves` / `desired.temp` / `desired.fixed` 降级为当前供电的**物化缓存**，供现有应用/温控代码使用。
+- 曲线页重构：第一行供电切换，第二行自定义挡位（新建 / 重命名 / 删除），第三行“快速基准”（游戏 / 办公 / 狂暴只复制官方曲线到草稿）。可在任意供电下编辑另外两个供电，保存后切换供电自动应用。
+- 切换供电：`_evaluate()` 检测 `classify_power()` 变化 → `_materialize_source()` 重新按该供电挡位计算所有表的钳制曲线 → 排队 `_apply_desired`；没有挡位/固定/目标温度时恢复原曲线。
+- 新增命令：`save_profile` / `select_profile` / `delete_profile` / `rename_profile` / `restore_source`；`fixed` / `set_temp` / `set_adaptive` 增加可选 `source` 参数。旧 `save_curve` / `clear_curve` 保留兼容。
+- 测试 83 → 88（挡位按供电保存、切换供电物化并应用、固定/目标温度按供电、重命名/删除、v4→v5 迁移）。
 
 v3.2.2 新增：
 
@@ -35,7 +43,7 @@ v3.1.0 新增：
 v3.0.0 新增：
 
 - **按操作模式 / 档位分别保存曲线**：游戏 `M1T*`、办公 `M2T*`、狂暴 `M3T*`、自定义 `M4T*` 共 11 个有效档位，槽位以 `FAN_TableName` 为键；
-- 非当前模式只保存到 `state.json`，切换到该模式后再应用；办公 9 档/最高 55%、游戏与自定义 10 档/最高 95%、狂暴 11 档/最高 100%，各用各自官方基准钳制；
+- 挡位按供电保存；编辑非当前供电只写入 `state.json`，切换供电后自动应用；应用时按当前模式官方基准钳制（办公 9 档/最高 55%、游戏与自定义 10 档/最高 95%、狂暴 11 档/最高 100%）；
 - 曲线页顶部新增模式/档位选择条，非当前槽位显示“保存（切换后生效）”。
 
 v2.0.0 已有：
@@ -64,7 +72,7 @@ v2.0.0 已有：
    python -m unittest discover -s tests -v
    ```
 
-   当前应有 **83 个测试**（含按表曲线、OEM 表读取、状态 v4 迁移、固定最低转速、自适应限幅、隐藏空闲轮询、模式判定）。如果 Python 缺 `tkinter`，`tests/test_autostart.py` 会被跳过，不能算完整验证。
+   当前应有 **88 个测试**（含按供电挡位、OEM 表读取、状态 v5 迁移、固定最低转速、自适应限幅、隐藏空闲轮询、模式判定）。如果 Python 缺 `tkinter`，`tests/test_autostart.py` 会被跳过，不能算完整验证。
 
 2. 读 `fan_core.py` 的 `FanEngine.snapshot()`、`_command_save_curve()`、`_apply_curve()`、`_apply_desired()`、`_evaluate()`、`_temp_control_step()`、`_restore_original()` / `_restore_all()`、`_restore_manual_overrides()`、`_restore_for_exit()`。这些函数覆盖主要状态机。
 
@@ -124,11 +132,11 @@ fan_ctl.py / fan.cmd
 
 目录：`%LOCALAPPDATA%\MechrevoFanGUI\`
 
-### `state.json`（version 4）
+### `state.json`（version 5）
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "settings": {
     "restore_on_exit": true,
     "auto_reapply": false,
@@ -140,20 +148,39 @@ fan_ctl.py / fan.cmd
   },
   "desired": {
     "table": "M1T1",
+    "source": "type_c",
+    "sources": {
+      "ac": {
+        "profiles": [
+          {"id": "a1", "name": "性能", "CPU": ["...16 个..."], "GPU": ["...16 个..."]}
+        ],
+        "profile": "a1",
+        "fixed": {"enabled": true, "percent": 50},
+        "temp": {"enabled": true, "cpu_target": 72, "gpu_target": 70,
+                 "offset_cpu": 0, "offset_gpu": 0, "adaptive": true}
+      },
+      "type_c": {
+        "profiles": [
+          {"id": "t1", "name": "平衡", "CPU": ["...16 个..."], "GPU": ["...16 个..."]}
+        ],
+        "profile": "t1",
+        "fixed": {"enabled": false, "percent": 40},
+        "temp": {"enabled": false, "cpu_target": 80, "gpu_target": 75,
+                 "offset_cpu": 0, "offset_gpu": 0, "adaptive": false}
+      },
+      "battery": {"profiles": [], "profile": null,
+                  "fixed": {"enabled": false, "percent": 40},
+                  "temp": {"enabled": false, "cpu_target": 80, "gpu_target": 75,
+                           "offset_cpu": 0, "offset_gpu": 0, "adaptive": false}}
+    },
     "curves": {
       "M1T1": {
         "CPU": [40, 40, 40, 40, 45, 55, 65, 75, 85, 95, 95, 95, 95, 95, 95, 95],
         "GPU": [40, 40, 40, 40, 45, 55, 65, 75, 85, 95, 95, 95, 95, 95, 95, 95]
       }
     },
-    "temp": {
-      "enabled": false,
-      "cpu_target": 80,
-      "gpu_target": 75,
-      "offset_cpu": 0,
-      "offset_gpu": 0,
-      "adaptive": false
-    },
+    "temp": {"enabled": false, "cpu_target": 80, "gpu_target": 75,
+             "offset_cpu": 0, "offset_gpu": 0, "adaptive": false},
     "fixed": {"enabled": false, "percent": 40},
     "boost": false
   },
@@ -180,17 +207,20 @@ fan_ctl.py / fan.cmd
 字段约定：
 
 - `settings.power_policy`：圆口 `ac` / `type_c` / `battery` 是否生效；未知供电永不生效。
-- `desired.curves`：按风扇表名保存的自定义曲线（CPU/GPU 各 16 个 0–100 占空比）；缺省 = 该模式跟随原厂/控制台曲线。键为 `M1T1`…`M4T5`。
-- `desired.temp.enabled`：目标温度模式开关；`cpu_target` / `gpu_target` 为 45–95°C；`offset_cpu` / `offset_gpu` 为当前动态偏移（0–100），暂停、退出还原、关闭目标温度时归零；`adaptive` 为自适应平滑开关（默认关）。
-- `desired.fixed`：固定最低转速；`enabled` 时对当前活动表逐点取 `max(曲线, percent)`，`percent` 为 0–100。默认关闭、40%。恢复原曲线/OEM/全部、外部接管时会关闭。
+- `desired.sources[ac|type_c|battery]`：每个供电的挡位列表与当前选择；`profiles[].CPU/GPU` 为 16 点 0–100 曲线，`profile` 为选中的挡位 id（可为 `null`）。挡位可重命名/删除，数量不限。
+- `desired.sources[*].fixed`：该供电的固定最低转速；开启时对应用后的曲线逐点取 `max(curve, percent)`。
+- `desired.sources[*].temp`：该供电的目标温度、自适应与动态偏移；切换供电/模式时偏移归零。
+- `desired.source`：当前已物化的供电（`ac` / `type_c` / `battery`）。
+- `desired.curves` / `desired.temp` / `desired.fixed`：**当前供电的物化缓存**，由 `_materialize_source()` 生成，现有应用/温控代码只读这些字段；不要把它们当作唯一数据源。
 - `desired.boost`：记忆的强冷设定；`null` 表示未指定。
 - `tables[name].backup`：该表首次被接管前的原曲线，既用于还原，也作为**该表自己的官方基准 / 下限**（不要用其他模式的曲线代替）。
 - `tables[name].applied`：当前本程序在该表上保持的曲线（含实际写入的 CPU/GPU 数组、`kind`、动态偏移记录）。暂停/恢复后移除，备份保留。
 - `settings.last_percent` / `last_gpu_percent`：保存最近写入曲线的平均占空比，仅兼容旧字段；新界面不依赖它们恢复滑块。
 - `settings.autostart`：自启动唯一授权来源，默认 `false`。
 
-### v2 / v3 → v4 迁移（`load_state()`）
+### v2 / v3 / v4 → v5 迁移（`load_state()`）
 
+- v4 的每条 `desired.curves[table]` 变成一个挡位（`id=legacy-<table>`，名称取该表简称）；相同曲线去重。三个供电各复制一份挡位列表，并选中 `desired.table` 对应的挡位；`fixed` / `temp` 复制到三个供电。`desired.source` 初始为 `type_c`，首次轮询按实际供电重新物化。
 - v3 的单条 `desired.curve` → `desired.curves[desired.table]`；`desired.table` 为空时优先归到唯一有 `applied` 的表；仍无法确定则保留为 `desired.legacy_curve`，不要复制到所有模式。
 - `settings.only_type_c=true` → `power_policy={"ac":false,"type_c":true,"battery":true}`；`false` → 三类全部 `true`。
 - `desired.manual_pct` / `gpu_pct` → 目标表的一条平直曲线（旧 `gpu_pct=null` 时 GPU 同步 CPU）。
@@ -493,3 +523,4 @@ git diff --check
 | v3.2.0 | 待提交 | 曲线图叠加实际生效曲线（琥珀色点线）、托盘隐藏时跳过重绘、槽位/按钮更新缓存、OEM 表读取去重 |
 | v3.2.1 | 待提交 | 快照去重与控件写入缓存、隐藏空闲轮询降到 10 秒、显示时立即刷新；80 项测试 |
 | v3.2.2 | 待提交 | 修正固定最低转速被误报为目标温度、槽位状态补充生效信息、界面润色与截图更新；83 项测试 |
+| v4.0.0 | 待提交 | 状态 v5：240W/PD 100W/电池独立挡位、固定与目标温度；曲线页重构（供电 + 挡位 + 快速基准）；88 项测试 |

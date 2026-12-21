@@ -26,12 +26,14 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import font as tkfont
 from tkinter import messagebox
+from tkinter import simpledialog
 from tkinter import ttk
 
 import fan_tray
 from fan_core import (
     CURVE_POINTS,
     MODE_TABLE_SLOTS,
+    POWER_KEYS,
     TABLE_META,
     FanEngine,
     MAX_DUTY,
@@ -69,6 +71,12 @@ GOOD = "#4ade80"
 WARN = "#f5b942"
 BAD = "#ff7a7a"
 FLOOR_COLOR = "#5b89a3"
+SOURCE_LABELS = {"ac": "240W", "type_c": "PD 100W", "battery": "电池"}
+SOURCE_HINTS = {
+    "ac": "圆口 240W",
+    "type_c": "PD 100W",
+    "battery": "电池",
+}
 
 
 def _resource(rel: str) -> str:
@@ -604,6 +612,10 @@ class FanGUI:
         self._curve_labels = {"CPU": ["-"] * CURVE_POINTS, "GPU": ["-"] * CURVE_POINTS}
         self._curve_n = {"CPU": 10, "GPU": 10}
         self.selected_table = None
+        self.edit_source = None
+        self.selected_profile = None
+        self._profile_ui_sig = None
+        self._source_btn_state = {}
         self.drafts = {}
         self.dirty_tables = set()
         self._slot_sig = {}
@@ -930,23 +942,60 @@ class FanGUI:
             b.pack(side="left", padx=self._sp(2))
             self._preset_buttons.append(b)
 
-        slot_row = tk.Frame(page, bg=BG)
-        slot_row.pack(fill="x", pady=(self._sp(6), 0))
-        self.slot_buttons = {}
-        for table in MODE_TABLE_SLOTS:
+        source_row = tk.Frame(page, bg=BG)
+        source_row.pack(fill="x", pady=(self._sp(6), 0))
+        tk.Label(source_row, text="供电", font=self.f_body, bg=BG, fg=TEXT).pack(
+            side="left", padx=(0, self._sp(8))
+        )
+        self.source_buttons = {}
+        for src in POWER_KEYS:
             btn = tk.Button(
-                slot_row, text=table_short_label(table),
-                command=lambda t=table: self._select_slot(t),
+                source_row, text=SOURCE_LABELS[src],
+                command=lambda k=src: self._select_source(k),
                 font=self.f_smallbtn, bg="#161d25", fg="#9fb2c4",
                 activebackground="#22303d", activeforeground=TEXT,
                 relief="flat", bd=0, highlightthickness=1,
                 highlightbackground=BORDER, cursor="hand2",
-                padx=self._sp(8), pady=self._sp(3),
+                padx=self._sp(10), pady=self._sp(3),
             )
             btn.pack(side="left", padx=(0, self._sp(4)))
-            self.slot_buttons[table] = btn
+            self.source_buttons[src] = btn
+        self.source_info_lbl = tk.Label(
+            source_row, text="", font=self.f_sub, bg=BG, fg=MUTED, anchor="e", justify="right",
+        )
+        self.source_info_lbl.pack(side="right")
+
+        profile_row = tk.Frame(page, bg=BG)
+        profile_row.pack(fill="x", pady=(self._sp(5), 0))
+        tk.Label(profile_row, text="自定义挡位", font=self.f_body, bg=BG, fg=TEXT).pack(
+            side="left", padx=(0, self._sp(8))
+        )
+        self.profile_host = tk.Frame(profile_row, bg=BG)
+        self.profile_host.pack(side="left")
+        self.profile_hint = tk.Label(
+            profile_row, text="", font=self.f_sub, bg=BG, fg=MUTED, anchor="e", justify="right",
+        )
+        self.profile_hint.pack(side="right")
+        self.del_profile_btn = self._small_button(profile_row, "删除", self._delete_profile)
+        self.del_profile_btn.pack(side="right", padx=(self._sp(4), 0))
+        self.rename_profile_btn = self._small_button(profile_row, "重命名", self._rename_profile)
+        self.rename_profile_btn.pack(side="right", padx=(self._sp(4), 0))
+        self.new_profile_btn = self._small_button(profile_row, "＋ 新建", self._new_profile)
+        self.new_profile_btn.pack(side="right", padx=(self._sp(8), 0))
+
+        quick_row = tk.Frame(page, bg=BG)
+        quick_row.pack(fill="x", pady=(self._sp(4), 0))
+        tk.Label(quick_row, text="快速基准", font=self.f_sub, bg=BG, fg=MUTED).pack(
+            side="left", padx=(0, self._sp(6))
+        )
+        for table, label in (("M1T1", "游戏"), ("M2T1", "办公"), ("M3T1", "狂暴")):
+            b = self._small_button(
+                quick_row, label,
+                lambda t=table, name=label: self._apply_mode_preset(t, name),
+            )
+            b.pack(side="left", padx=(0, self._sp(4)))
         self.slot_info_lbl = tk.Label(
-            slot_row, text="", font=self.f_sub, bg=BG, fg=MUTED, anchor="e", justify="right",
+            quick_row, text="", font=self.f_sub, bg=BG, fg=MUTED, anchor="e", justify="right",
         )
         self.slot_info_lbl.pack(side="right")
 
@@ -1028,37 +1077,111 @@ class FanGUI:
 
         tk.Label(
             page,
-            text="每种操作模式（游戏/办公/狂暴/自定义）对应各自的原厂风扇表，可分别保存曲线；"
-                 "每点不得低于该模式自己的官方基准（虚线）。非当前模式只保存，切换到该模式后自动应用。",
+            text="240W、PD 100W、电池各自拥有独立的挡位列表；每点不得低于当前模式的官方基准（虚线）。"
+                 "可在任意供电下编辑另外两个供电，保存后切换供电自动应用；游戏/办公/狂暴只把对应基准复制到草稿。",
             font=self.f_sub, bg=BG, fg=MUTED, anchor="w", justify="left",
         ).pack(fill="x", pady=(self._sp(5), 0))
 
-    def _select_slot(self, table: str):
-        if table == self.selected_table:
+    def _select_source(self, source: str):
+        if source == self.edit_source:
             return
-        self.selected_table = table
+        self.edit_source = source
+        self.selected_profile = None
+        self._temp_targets_loaded = False
+        self._fixed_dirty = False
+        self._profile_ui_sig = None
         if self.snap:
             self._sync_curve_draft(self.snap, force=True)
             self._apply_state(self.snap)
-        self._refresh_slot_buttons()
+
+    def _select_profile(self, profile_id: str):
+        if profile_id == self.selected_profile:
+            return
+        self.selected_profile = profile_id
+        self.drafts.pop(self._draft_key(), None)
+        self.dirty_tables.discard(self._draft_key())
+        self._send(("select_profile", self._edit_source_name(), profile_id))
+        if self.snap:
+            self._sync_curve_draft(self.snap, force=True)
+            self._apply_state(self.snap)
+
+    def _new_profile(self):
+        if self.closing:
+            return
+        name = simpledialog.askstring(
+            APP_TITLE, "新挡位名称：", initialvalue="自定义挡位", parent=self.root
+        )
+        if not name:
+            return
+        if self.draft_loaded:
+            cpu = [max(self.draft_floor["CPU"][i], self.draft["CPU"][i]) for i in range(CURVE_POINTS)]
+            gpu = [max(self.draft_floor["GPU"][i], self.draft["GPU"][i]) for i in range(CURVE_POINTS)]
+        else:
+            cpu = list(self.draft_floor["CPU"])
+            gpu = list(self.draft_floor["GPU"])
+        self.selected_profile = None
+        self._send(("save_profile", self._edit_source_name(), None, name.strip(), cpu, gpu))
+
+    def _rename_profile(self):
+        pid = self.selected_profile
+        if not pid:
+            return
+        name = simpledialog.askstring(
+            APP_TITLE, "挡位新名称：", initialvalue=self._profile_name(pid), parent=self.root
+        )
+        if not name:
+            return
+        self._send(("rename_profile", self._edit_source_name(), pid, name.strip()))
+
+    def _delete_profile(self):
+        pid = self.selected_profile
+        if not pid:
+            return
+        if not messagebox.askyesno(
+            APP_TITLE, f"删除挡位「{self._profile_name(pid)}」？", parent=self.root
+        ):
+            return
+        self.drafts.pop(f"{self._edit_source_name()}|{pid}", None)
+        self.dirty_tables.discard(f"{self._edit_source_name()}|{pid}")
+        self.selected_profile = None
+        self._send(("delete_profile", self._edit_source_name(), pid))
 
     def _apply_preset(self, delta: int):
-        if not self.draft_loaded or not self.selected_table:
+        if not self.draft_loaded:
             return
         if delta >= 100:
             vals = {fan: [100] * CURVE_POINTS for fan in ("CPU", "GPU")}
         else:
-            vals = {}
-            for fan in ("CPU", "GPU"):
-                vals[fan] = [
+            vals = {
+                fan: [
                     max(self.draft_floor[fan][i], min(100, self.draft_floor[fan][i] + delta))
                     for i in range(CURVE_POINTS)
                 ]
-        self.draft = vals
-        self.drafts[self.selected_table] = {
-            "CPU": list(vals["CPU"]), "GPU": list(vals["GPU"]),
+                for fan in ("CPU", "GPU")
+            }
+        self._set_draft(vals)
+
+    def _apply_mode_preset(self, table: str, label: str):
+        d = self.snap or {}
+        slot = next((s for s in d.get("slots") or [] if s.get("table") == table), None)
+        official = (slot or {}).get("official")
+        if not self._valid_curve(official):
+            self._set(self.curve_state_lbl, text=f"{label}基准暂不可用：请先切换到该模式读取一次。", fg=WARN)
+            return
+        vals = self._clamp_to(official, self.draft_floor)
+        self._set_draft(vals)
+        self._set(self.curve_state_lbl, text=f"已将{label}模式的官方基准复制到当前草稿，可继续微调后保存。", fg=ACCENT)
+
+    def _set_draft(self, vals):
+        self.draft = {
+            "CPU": [max(self.draft_floor["CPU"][i], int(vals["CPU"][i])) for i in range(CURVE_POINTS)],
+            "GPU": [max(self.draft_floor["GPU"][i], int(vals["GPU"][i])) for i in range(CURVE_POINTS)],
         }
-        self.dirty_tables.add(self.selected_table)
+        key = self._draft_key()
+        self.drafts[key] = {
+            "CPU": list(self.draft["CPU"]), "GPU": list(self.draft["GPU"]),
+        }
+        self.dirty_tables.add(key)
         self._push_editors()
         self._refresh_curve_details()
 
@@ -1069,11 +1192,12 @@ class FanGUI:
         vals = editor.get_values()
         if vals != self.draft[fan]:
             self.draft[fan] = vals
-            if self.selected_table:
-                self.drafts[self.selected_table] = {
+            key = self._draft_key()
+            if key:
+                self.drafts[key] = {
                     "CPU": list(self.draft["CPU"]), "GPU": list(self.draft["GPU"]),
                 }
-                self.dirty_tables.add(self.selected_table)
+                self.dirty_tables.add(key)
         self._refresh_curve_details()
 
     def _push_editors(self):
@@ -1107,75 +1231,53 @@ class FanGUI:
 
     def _refresh_curve_status(self):
         d = self.snap or {}
-        mode = d.get("mode")
-        active = self._active_table(d)
-        sel = self.selected_table or active
+        src = self._edit_source_name(d)
+        sdata = self._source_data(d)
         slot = self._selected_slot(d)
-        dirty = sel in self.dirty_tables
+        key = self._draft_key()
+        dirty = key in self.dirty_tables
+        profile_name = self._profile_name(self.selected_profile) if self.selected_profile else None
         text, color = "", MUTED
         if dirty:
-            text = "草稿有未应用的修改：点击“应用/保存”后生效。"
+            text = "草稿有未保存的修改：点击“应用/保存”后写入。"
             color = WARN
         elif not slot:
             text = "等待风扇表数据…"
-        elif slot.get("official_source") == "unknown":
-            text = "该模式暂无官方基准数据：请切换到该模式读取一次后再编辑。"
-        elif sel != active:
-            if slot.get("has_custom"):
-                text = "已保存该模式的自定义曲线；切换到该模式后自动应用。"
-                color = ACCENT
-            else:
-                text = "该模式当前使用原厂曲线；编辑后保存，切换到该模式时生效。"
+        elif not self._valid_curve(slot.get("official")):
+            text = "暂无官方基准数据：请切换到已连接的模式读取一次后再编辑。"
+            color = WARN
         elif not d.get("connected"):
-            text = "尚未连接 GCUService，无法读取当前风扇表官方曲线。"
-        elif slot.get("has_custom"):
-            if mode == "paused":
-                text = "自定义曲线已记录：当前供电未启用控制，切换到已勾选供电后自动应用。"
-                color = WARN
-            elif mode == "boost":
-                text = "已保存自定义曲线；原厂强冷开启中，关闭强冷后按自定义曲线运行。"
-                color = WARN
-            elif mode in ("curve", "temp"):
-                text = "当前生效：本模式的自定义曲线（每点均不低于该模式官方基准）。"
-                color = GOOD
-            else:
-                text = "自定义曲线已保存。"
-                color = ACCENT
-        elif (d.get("temp_control") or {}).get("enabled"):
-            tc = d.get("temp_control") or {}
-            fx = d.get("fixed") or {}
-            idle = not (int(tc.get("offset_cpu", 0)) or int(tc.get("offset_gpu", 0)))
-            if fx.get("enabled") and idle:
-                text = (
-                    f"未保存自定义曲线；固定最低转速 {int(fx.get('percent', 40))}% 生效中，"
-                    "目标温度控制暂未需要提速。"
-                )
-            else:
-                text = "未保存自定义曲线；目标温度控制以本模式官方基准曲线为下限动态调整。"
+            text = "尚未连接 GCUService，无法读取官方基准曲线。"
+        elif profile_name is None:
+            text = f"{SOURCE_LABELS.get(src, src)} 当前跟随原厂曲线；可直接编辑并保存为新挡位。"
+        elif src != d.get("source"):
+            text = (
+                f"{SOURCE_LABELS.get(src, src)} 已选择挡位「{profile_name}」；"
+                f"当前供电为 {SOURCE_LABELS.get(d.get('source'), d.get('source'))}，"
+                "切换到该供电后自动应用。"
+            )
+            color = ACCENT
         else:
-            text = "未应用自定义曲线；编辑器当前显示本模式官方基准曲线。"
-        fixed = d.get("fixed") or {}
+            text = f"当前生效：{SOURCE_LABELS.get(src, src)} · 挡位「{profile_name}」（每点不低于官方基准）。"
+            color = GOOD
+        fixed = sdata.get("fixed") or {}
         if fixed.get("enabled"):
-            pct = int(fixed.get("percent", 40))
-            text = (text + " " if text else "") + f"固定最低转速 {pct}%。"
+            text = (text + " " if text else "") + f"固定最低转速 {int(fixed.get('percent', 40))}%。"
         self._set(self.curve_state_lbl, text=text, fg=color)
-        tc = d.get("temp_control") or {}
+        tc = sdata.get("temp") or {}
         if tc.get("enabled"):
             off = int(tc.get("offset_cpu", 0)) + int(tc.get("offset_gpu", 0))
-            fx = d.get("fixed") or {}
             fx_note = ""
-            if fx.get("enabled"):
-                fx_note = f" 固定最低转速 {int(fx.get('percent', 40))}% 同时生效。"
-            text = (
+            if fixed.get("enabled"):
+                fx_note = f" 固定最低转速 {int(fixed.get('percent', 40))}% 同时生效。"
+            msg = (
                 "目标温度控制正在提速：动态偏移叠加在基准之上。"
                 if off > 0
                 else "目标温度控制已启用（当前偏移 0%，暂未需要提速）。"
             )
-            self._set(self.temp_overlay_lbl, text=text + fx_note, fg=WARN)
+            self._set(self.temp_overlay_lbl, text=msg + fx_note, fg=WARN)
         else:
             self._set(self.temp_overlay_lbl, text="")
-
-    # ------------------------------------------------------------- temp page
 
     def _build_temp_page(self):
         page = tk.Frame(self.page_host, bg=BG)
@@ -1191,11 +1293,34 @@ class FanGUI:
         ).pack(side="left", padx=(self._sp(12), 0), pady=(self._sp(3), 0))
         tk.Label(
             page,
-            text="动态偏移叠加在基准曲线上（当前模式已保存的自定义曲线优先，否则使用该模式的官方基准），"
+            text="动态偏移叠加在当前供电选中的挡位曲线上（未选挡位时使用当前模式的官方基准），"
                  "任何时刻都不会低于该模式的基准/官方曲线。写入节流为 4 秒一次，避免频繁改写 EC；"
                  "控制受“设置与状态”中的供电策略限定。切换操作模式时动态偏移归零。",
             font=self.f_sub, bg=BG, fg=MUTED, anchor="w", justify="left",
         ).pack(fill="x", pady=(self._sp(4), self._sp(4)))
+        temp_src = tk.Frame(page, bg=BG)
+        temp_src.pack(fill="x", pady=(0, self._sp(4)))
+        tk.Label(temp_src, text="供电", font=self.f_body, bg=BG, fg=TEXT).pack(
+            side="left", padx=(0, self._sp(8))
+        )
+        self.temp_source_buttons = {}
+        for src in POWER_KEYS:
+            btn = tk.Button(
+                temp_src, text=SOURCE_LABELS[src],
+                command=lambda k=src: self._select_source(k),
+                font=self.f_smallbtn, bg="#161d25", fg="#9fb2c4",
+                activebackground="#22303d", activeforeground=TEXT,
+                relief="flat", bd=0, highlightthickness=1,
+                highlightbackground=BORDER, cursor="hand2",
+                padx=self._sp(10), pady=self._sp(3),
+            )
+            btn.pack(side="left", padx=(0, self._sp(4)))
+            self.temp_source_buttons[src] = btn
+        self.temp_source_info = tk.Label(
+            temp_src, text="", font=self.f_sub, bg=BG, fg=MUTED, anchor="e",
+        )
+        self.temp_source_info.pack(side="right")
+
         self.temp_base_lbl = tk.Label(
             page, text="当前基准：—", font=self.f_body, bg=BG, fg=ACCENT,
             anchor="w", justify="left",
@@ -1313,20 +1438,24 @@ class FanGUI:
         self._refresh_temp_status(self.snap or {})
 
     def _sync_temp_widgets(self, d: dict):
-        tc = d.get("temp_control") or {}
+        tc = self._source_data(d).get("temp") or {}
         if not self._temp_targets_loaded:
             self._temp_targets_loaded = True
             self._temp_dirty = False
-            self._temp_widgets["CPU"]["slider"].set(int(tc.get("cpu_target", TEMP_CPU_DEFAULT)))
-            self._temp_widgets["GPU"]["slider"].set(int(tc.get("gpu_target", TEMP_GPU_DEFAULT)))
-            self._set(
-                self._temp_widgets["CPU"]["target_lbl"],
-                text=f"目标 {int(tc.get('cpu_target', TEMP_CPU_DEFAULT))}°C",
+            self._temp_widgets["CPU"]["slider"].set(
+                int(tc.get("cpu_target", TEMP_CPU_DEFAULT))
             )
-            self._set(
-                self._temp_widgets["GPU"]["target_lbl"],
-                text=f"目标 {int(tc.get('gpu_target', TEMP_GPU_DEFAULT))}°C",
+            self._temp_widgets["GPU"]["slider"].set(
+                int(tc.get("gpu_target", TEMP_GPU_DEFAULT))
             )
+            for fan, key, default in (
+                ("CPU", "cpu_target", TEMP_CPU_DEFAULT),
+                ("GPU", "gpu_target", TEMP_GPU_DEFAULT),
+            ):
+                self._set(
+                    self._temp_widgets[fan]["target_lbl"],
+                    text=f"目标 {int(tc.get(key, default))}°C",
+                )
         elif self._temp_pending is not None:
             want_cpu, want_gpu = self._temp_pending
             got_cpu = int(tc.get("cpu_target", TEMP_CPU_DEFAULT))
@@ -1338,11 +1467,15 @@ class FanGUI:
                 return
         if not self._temp_dirty:
             for fan, key in (("CPU", "cpu_target"), ("GPU", "gpu_target")):
-                target = int(tc.get(key, TEMP_CPU_DEFAULT if fan == "CPU" else TEMP_GPU_DEFAULT))
+                target = int(
+                    tc.get(key, TEMP_CPU_DEFAULT if fan == "CPU" else TEMP_GPU_DEFAULT)
+                )
                 slider = self._temp_widgets[fan]["slider"]
                 if slider.get() != target:
                     slider.set(target)
-                self._set(self._temp_widgets[fan]["target_lbl"], text=f"目标 {target}°C")
+                self._set(
+                    self._temp_widgets[fan]["target_lbl"], text=f"目标 {target}°C"
+                )
         self._refresh_temp_status(d)
 
     @staticmethod
@@ -1361,9 +1494,12 @@ class FanGUI:
         return f"低于目标 {diff}°C（当前 {temp_val}°C）{suffix}", GOOD
 
     def _refresh_temp_status(self, d: dict):
-        tc = d.get("temp_control") or {}
+        tc = self._source_data(d).get("temp") or {}
         cpu_temp = d.get("cpu_temp")
-        gpus = [v for v in (d.get("gpu0_temp"), d.get("gpu1_temp")) if isinstance(v, int) and v > 0]
+        gpus = [
+            v for v in (d.get("gpu0_temp"), d.get("gpu1_temp"))
+            if isinstance(v, int) and v > 0
+        ]
         gpu_temp = max(gpus) if gpus else None
         cpu_off = int(tc.get("offset_cpu", 0))
         gpu_off = int(tc.get("offset_gpu", 0))
@@ -1376,16 +1512,21 @@ class FanGUI:
             self._set(w["status_lbl"], text=line, fg=color)
 
         mode_info = d.get("mode_info") or {}
-        base_kind = "自定义曲线" if self._desired_curve_for(d) else "官方基准曲线"
+        src = self._edit_source_name(d)
+        sdata = self._source_data(d)
+        base_kind = "自定义挡位" if sdata.get("selected") else "官方基准曲线"
         self._set(
             self.temp_base_lbl,
-            text=f"当前基准：{mode_info.get('title') or '—'} · {base_kind}",
+            text=(
+                f"正在编辑：{SOURCE_LABELS.get(src, src)} · "
+                f"{mode_info.get('title') or '—'} · {base_kind}"
+            ),
         )
         enabled = bool(tc.get("enabled"))
         adaptive = bool(tc.get("adaptive"))
         mode = d.get("mode")
         if enabled:
-            baseline = "本模式自定义曲线" if self._desired_curve_for(d) else "本模式官方基准曲线"
+            baseline = "自定义挡位" if sdata.get("selected") else "官方基准曲线"
             suffix = ""
             color = GOOD
             if mode == "paused":
@@ -1403,10 +1544,21 @@ class FanGUI:
             tag = "（自适应）" if adaptive else ""
             self._set(
                 self.temp_mode_lbl,
-                text=f"已启用{tag} · 基准：{baseline} · 目标 CPU {tc.get('cpu_target', TEMP_CPU_DEFAULT)}°C / GPU {tc.get('gpu_target', TEMP_GPU_DEFAULT)}°C{suffix}",
+                text=(
+                    f"已启用{tag} · 基准：{baseline} · "
+                    f"目标 CPU {tc.get('cpu_target', TEMP_CPU_DEFAULT)}°C / "
+                    f"GPU {tc.get('gpu_target', TEMP_GPU_DEFAULT)}°C{suffix}"
+                ),
                 fg=color,
             )
-            self._set(self.temp_apply_btn, text="更新目标温度")
+            self._set(
+                self.temp_apply_btn,
+                text=(
+                    "更新目标温度"
+                    if src == d.get("source")
+                    else f"保存到{SOURCE_LABELS.get(src, src)}"
+                ),
+            )
             self._set(
                 self.temp_applied_lbl,
                 text=f"动态偏移  CPU +{cpu_off}%  ·  GPU +{gpu_off}%",
@@ -1420,10 +1572,15 @@ class FanGUI:
                 )
             else:
                 self._set(self.temp_mode_lbl, text="尚未启用目标温度控制。", fg=MUTED)
-            self._set(self.temp_apply_btn, text="启用目标温度控制")
+            self._set(
+                self.temp_apply_btn,
+                text=(
+                    "启用目标温度控制"
+                    if src == d.get("source")
+                    else f"保存到{SOURCE_LABELS.get(src, src)}"
+                ),
+            )
             self._set(self.temp_applied_lbl, text="")
-
-    # --------------------------------------------------------- settings page
 
     def _build_settings_page(self):
         page = tk.Frame(self.page_host, bg=BG)
@@ -1474,7 +1631,7 @@ class FanGUI:
 
         tk.Label(inner, text="供电策略", font=self.f_section, bg=CARD, fg=TEXT).pack(anchor="w")
         tk.Label(
-            inner, text="仅在勾选的供电类型下应用自定义曲线与目标温度；其余供电恢复原曲线并记住设定。",
+            inner, text="勾选后在该供电下应用其独立挡位与目标温度；未勾选则暂停并恢复原曲线，但保留该供电的挡位与设定。",
             font=self.f_sub, bg=CARD, fg=MUTED, anchor="w", justify="left",
             wraplength=self._sp(430),
         ).pack(fill="x", pady=(self._sp(2), self._sp(5)))
@@ -1609,19 +1766,28 @@ class FanGUI:
         self.engine.cmds.put(cmd)
 
     def _apply_curve_now(self):
-        if self.closing or not self.draft_loaded or not self.selected_table:
+        if self.closing or not self.draft_loaded:
             return
-        # Final clamp so the submitted curve is never below that mode's floor.
-        cpu = [max(self.draft_floor["CPU"][i], min(100, int(self.draft["CPU"][i]))) for i in range(CURVE_POINTS)]
-        gpu = [max(self.draft_floor["GPU"][i], min(100, int(self.draft["GPU"][i]))) for i in range(CURVE_POINTS)]
+        src = self._edit_source_name()
+        cpu = [
+            max(self.draft_floor["CPU"][i], min(100, int(self.draft["CPU"][i])))
+            for i in range(CURVE_POINTS)
+        ]
+        gpu = [
+            max(self.draft_floor["GPU"][i], min(100, int(self.draft["GPU"][i])))
+            for i in range(CURVE_POINTS)
+        ]
         self.draft = {"CPU": cpu, "GPU": gpu}
-        self.dirty_tables.discard(self.selected_table)
-        self.drafts.pop(self.selected_table, None)
-        self._slot_sig.pop(self.selected_table, None)
+        key = self._draft_key()
+        self.dirty_tables.discard(key)
+        self.drafts.pop(key, None)
+        self._slot_sig.pop(key, None)
         self._push_editors()
         self._refresh_curve_details()
         self._refresh_slot_buttons()
-        self._send(("save_curve", self.selected_table, cpu, gpu))
+        pid = self.selected_profile
+        name = self._profile_name(pid) if pid else "自定义挡位"
+        self._send(("save_profile", src, pid, name, cpu, gpu))
 
     def _apply_temp_now(self):
         if self.closing:
@@ -1630,7 +1796,7 @@ class FanGUI:
         gt = int(self._temp_widgets["GPU"]["slider"].get())
         self._temp_dirty = False
         self._temp_pending = (ct, gt)
-        self._send(("set_temp", True, ct, gt))
+        self._send(("set_temp", True, ct, gt, self._edit_source_name()))
 
     def _stop_temp_now(self):
         if self.closing:
@@ -1639,7 +1805,7 @@ class FanGUI:
         gt = int(self._temp_widgets["GPU"]["slider"].get())
         self._temp_dirty = False
         self._temp_pending = None
-        self._send(("set_temp", False, ct, gt))
+        self._send(("set_temp", False, ct, gt, self._edit_source_name()))
 
     def _toggle_boost(self):
         st = self.snap.get("status") or {}
@@ -1647,33 +1813,43 @@ class FanGUI:
         self._send(("boost", not boost))
 
     def _refresh_fixed_button(self, d):
-        fixed = (d or {}).get("fixed") or {}
+        fixed = self._source_data(d).get("fixed") or {}
         enabled = bool(fixed.get("enabled"))
         pct = int(fixed.get("percent", 40))
+        if not self._fixed_dirty and int(self.fixed_slider.get()) != pct:
+            self.fixed_slider.set(pct)
         cur = int(self.fixed_slider.get())
+        self._set(self.fixed_pct_lbl, text=f"{cur}%")
         if enabled and cur == pct:
             text = "关闭固定最低转速"
         elif enabled:
             text = "更新固定转速"
         else:
             text = "开启固定最低转速"
+        if self._edit_source_name() != (d or {}).get("source"):
+            text = "保存到该供电"
         if text != self._fixed_btn_text:
             self.fixed_btn.configure(text=text)
             self._fixed_btn_text = text
 
     def _on_fixed_slider(self, value):
-        self.fixed_pct_lbl.configure(text=f"{int(value)}%")
+        self._set(self.fixed_pct_lbl, text=f"{int(value)}%")
         self._fixed_dirty = True
         self._refresh_fixed_button(self.snap or {})
 
     def _toggle_fixed(self):
-        fixed = (self.snap or {}).get("fixed") or {}
+        src = self._edit_source_name()
+        fixed = self._source_data().get("fixed") or {}
         enabled = bool(fixed.get("enabled"))
         pct = int(self.fixed_slider.get())
         want = not (enabled and pct == int(fixed.get("percent", 40)))
-        self._fixed_pending = (want, pct)
         self._fixed_dirty = False
-        self._send(("fixed", want, pct))
+        self._send(("fixed", want, pct, src))
+
+    def _on_adaptive_toggle(self):
+        want = bool(self.var_adaptive.get())
+        self._adaptive_pending = want
+        self._send(("set_adaptive", want, self._edit_source_name()))
 
     def _on_adaptive_toggle(self):
         want = bool(self.var_adaptive.get())
@@ -1681,12 +1857,12 @@ class FanGUI:
         self._send(("set_adaptive", want))
 
     def _restore_original(self):
-        if not self.selected_table:
-            return
-        self.dirty_tables.discard(self.selected_table)
-        self.drafts.pop(self.selected_table, None)
-        self._slot_sig.pop(self.selected_table, None)
-        self._send(("clear_curve", self.selected_table))
+        src = self._edit_source_name()
+        key = self._draft_key()
+        self.dirty_tables.discard(key)
+        self.drafts.pop(key, None)
+        self._slot_sig.pop(key, None)
+        self._send(("restore_source", src))
 
     def _restore_oem(self):
         self._send(("restore_oem",))
@@ -1694,8 +1870,8 @@ class FanGUI:
     def _restore_all(self):
         if not messagebox.askyesno(
             APP_TITLE,
-            "恢复全部模式（游戏/办公/狂暴/自定义）的改动前原曲线，"
-            "并清除所有已保存的自定义曲线与目标温度设定？",
+            "恢复全部模式的改动前原曲线，并清除三个供电的挡位选择、固定最低转速与目标温度设定？"
+            "（已保存的挡位名称和曲线仍保留）",
             parent=self.root,
         ):
             return
@@ -1812,44 +1988,6 @@ class FanGUI:
         d = d if d is not None else (self.snap or {})
         return (d.get("status") or {}).get("FAN_TableName")
 
-    def _selected_slot(self, d=None):
-        d = d if d is not None else (self.snap or {})
-        active = self._active_table(d)
-        sel = self.selected_table or active
-        for slot in d.get("slots") or []:
-            if slot.get("table") == sel:
-                return slot
-        official = d.get("official_curve")
-        if sel and sel == active and self._valid_curve(official):
-            points = d.get("temp_points") or {}
-            ups = {
-                fan: [
-                    p.get("UpT") if isinstance(p, dict) else None
-                    for p in points.get(fan) or []
-                ]
-                for fan in ("CPU", "GPU")
-            }
-            return {
-                "table": sel,
-                "label": sel,
-                "short_label": sel,
-                "active": True,
-                "has_custom": self._desired_curve_for(d, sel) is not None,
-                "custom": self._desired_curve_for(d, sel),
-                "official": official,
-                "official_source": "live",
-                "levels": d.get("temp_levels") or {},
-                "up_temps": ups,
-            }
-        return None
-
-    def _desired_curve_for(self, d, table=None):
-        des = (d or {}).get("desired") or {}
-        curves = des.get("curves") or {}
-        table = table or self._active_table(d)
-        curve = curves.get(table) if table else None
-        return curve if self._valid_curve(curve) else None
-
     @staticmethod
     def _labels_from_up(up, levels):
         labels = {}
@@ -1875,68 +2013,141 @@ class FanGUI:
             labels[fan] = arr
         return labels, n_by
 
+    def _edit_source_name(self, d=None) -> str:
+        d = d or self.snap or {}
+        src = self.edit_source
+        if src not in POWER_KEYS:
+            src = d.get("source") if d.get("source") in POWER_KEYS else "type_c"
+            self.edit_source = src
+        return src
+
+    def _source_data(self, d=None) -> dict:
+        d = d or self.snap or {}
+        return (d.get("sources") or {}).get(self._edit_source_name(d)) or {}
+
+    def _profile_name(self, pid) -> str:
+        for prof in self._source_data().get("profiles") or []:
+            if prof.get("id") == pid:
+                return prof.get("name") or pid
+        return str(pid or "自定义挡位")
+
+    def _draft_key(self) -> str:
+        return f"{self._edit_source_name()}|{self.selected_profile or ''}"
+
+    def _selected_slot(self, d=None):
+        d = d or self.snap or {}
+        src = self._edit_source_name(d)
+        sdata = self._source_data(d)
+        profiles = sdata.get("profiles") or []
+        ids = {p.get("id") for p in profiles}
+        pid = self.selected_profile if self.selected_profile in ids else sdata.get("selected")
+        if pid not in ids:
+            pid = None
+        self.selected_profile = pid
+        prof = next((p for p in profiles if p.get("id") == pid), None)
+        active_table = self._active_table(d)
+        slot = next(
+            (s for s in d.get("slots") or [] if s.get("table") == active_table), None
+        ) or {}
+        official = slot.get("official")
+        official_source = slot.get("official_source")
+        if not self._valid_curve(official) and self._valid_curve(d.get("official_curve")):
+            official = d.get("official_curve")
+            official_source = "live"
+        up_temps = slot.get("up_temps")
+        levels = slot.get("levels")
+        if up_temps is None and self._valid_curve(d.get("official_curve")):
+            points = d.get("temp_points") or {}
+            up_temps = {
+                "CPU": [p.get("UpT") if isinstance(p, dict) else None for p in points.get("CPU") or []],
+                "GPU": [p.get("UpT") if isinstance(p, dict) else None for p in points.get("GPU") or []],
+            }
+            levels = d.get("temp_levels")
+        return {
+            "table": active_table,
+            "active": src == d.get("source"),
+            "label": f"{SOURCE_LABELS.get(src, src)} · {prof.get('name') if prof else '原厂曲线'}",
+            "official": official,
+            "official_source": official_source,
+            "levels": levels,
+            "up_temps": up_temps,
+            "has_custom": prof is not None,
+            "custom": (
+                {"CPU": list(prof["CPU"]), "GPU": list(prof["GPU"])} if prof else None
+            ),
+            "profile_id": pid,
+        }
+
     def _refresh_slot_buttons(self):
         d = self.snap or {}
-        active = self._active_table(d)
-        if self.selected_table is None:
-            self.selected_table = active
-        slots = {slot.get("table"): slot for slot in d.get("slots") or []}
-        for table, btn in self.slot_buttons.items():
-            slot = slots.get(table) or {}
-            is_active = bool(slot.get("active")) or table == active
-            has_custom = bool(slot.get("has_custom")) or table in self.dirty_tables
-            selected = table == self.selected_table
-            text = table_short_label(table)
-            if is_active:
-                text = "● " + text
-            elif has_custom:
-                text = "◆ " + text
-            if is_active:
-                bg, fg, border = "#1d2833", ACCENT, ACCENT_DIM
-            elif selected:
-                bg, fg, border = "#22303d", TEXT, ACCENT_DIM
-            elif has_custom:
-                bg, fg, border = "#161d25", GOOD, BORDER
-            else:
-                bg, fg, border = "#161d25", "#9fb2c4", BORDER
-            state = (text, bg, fg, border)
-            if self._slot_btn_state.get(table) != state:
-                btn.configure(text=text, bg=bg, fg=fg, highlightbackground=border)
-                self._slot_btn_state[table] = state
-        slot = self._selected_slot(d) or {}
-        info = ""
-        if slot:
-            parts = [slot.get("label") or self.selected_table]
-            parts.append("当前生效" if slot.get("active") else "切换到该模式后生效")
-            parts.append("已自定义" if slot.get("has_custom") else "原厂曲线")
-            if slot.get("active"):
-                fx = d.get("fixed") or {}
-                if fx.get("enabled"):
-                    parts.append(f"固定 {int(fx.get('percent', 40))}%")
-                tc = d.get("temp_control") or {}
-                off = int(tc.get("offset_cpu", 0)) + int(tc.get("offset_gpu", 0))
-                if tc.get("enabled") and off > 0:
-                    parts.append(f"目标温度 +{off}%")
-            source = slot.get("official_source")
-            if source == "oem_file":
-                parts.append("基准读取自原厂文件")
-            elif source == "unknown":
-                parts.append("官方基准未知")
-            info = " · ".join(parts)
-        if info != self._slot_info_text:
-            self.slot_info_lbl.configure(text=info)
-            self._slot_info_text = info
+        src = self._edit_source_name(d)
+        sdata = self._source_data(d)
+        current = d.get("source")
+        for buttons in (self.source_buttons, getattr(self, "temp_source_buttons", {})):
+            for key, btn in buttons.items():
+                is_current = key == current
+                selected = key == src
+                text = ("● " if is_current else "") + SOURCE_LABELS.get(key, key)
+                bg = "#1f2a36" if selected else "#161d25"
+                fg = ACCENT if selected else ("#dbe6f0" if is_current else "#9fb2c4")
+                border = ACCENT if selected else BORDER
+                state = (text, bg, fg, border)
+                cache_key = (str(btn), key)
+                if self._source_btn_state.get(cache_key) != state:
+                    btn.configure(text=text, bg=bg, fg=fg, highlightbackground=border)
+                    self._source_btn_state[cache_key] = state
+
+        profiles = sdata.get("profiles") or []
+        selected = sdata.get("selected") if self.selected_profile is None else self.selected_profile
+        sig = (
+            src,
+            tuple((p.get("id"), p.get("name")) for p in profiles),
+            selected,
+        )
+        if sig != self._profile_ui_sig:
+            self._profile_ui_sig = sig
+            for child in self.profile_host.winfo_children():
+                child.destroy()
+            if not profiles:
+                tk.Label(
+                    self.profile_host, text="（无自定义挡位，当前跟随原厂曲线）",
+                    font=self.f_sub, bg=BG, fg=MUTED,
+                ).pack(side="left")
+            for prof in profiles:
+                active = prof.get("id") == selected
+                b = tk.Button(
+                    self.profile_host, text=prof.get("name") or "挡位",
+                    command=lambda pid=prof.get("id"): self._select_profile(pid),
+                    font=self.f_smallbtn,
+                    bg="#22303d" if active else "#161d25",
+                    fg=ACCENT if active else "#9fb2c4",
+                    activebackground="#2b3b4a", activeforeground=TEXT,
+                    relief="flat", bd=0, highlightthickness=1,
+                    highlightbackground=ACCENT if active else BORDER,
+                    cursor="hand2", padx=self._sp(8), pady=self._sp(3),
+                )
+                b.pack(side="left", padx=(0, self._sp(4)))
+
+        if src == current:
+            info = f"当前供电：{SOURCE_LABELS.get(current, current)} · 正在编辑"
+        else:
+            info = (
+                f"当前供电：{SOURCE_LABELS.get(current, current or '未知')} · "
+                f"正在编辑 {SOURCE_LABELS.get(src, src)}（保存后切换生效）"
+            )
+        self._set(self.source_info_lbl, text=info)
+        if hasattr(self, "temp_source_info"):
+            self._set(self.temp_source_info, text=info)
+        hint = f"共 {len(profiles)} 个挡位" if profiles else ""
+        self._set(self.profile_hint, text=hint)
+        self._set(
+            self.slot_info_lbl,
+            text="曲线按供电独立保存；游戏/办公/狂暴仅把对应官方基准复制到草稿",
+        )
 
     def _sync_curve_draft(self, d: dict, force: bool = False):
-        active = self._active_table(d)
-        if self.selected_table is None:
-            self.selected_table = active
-        sel = self.selected_table
-        if not sel:
-            return
+        self._edit_source_name(d)
         slot = self._selected_slot(d)
-        if slot is None:
-            return
         official = slot.get("official")
         if not self._valid_curve(official):
             self.draft_loaded = False
@@ -1944,7 +2155,7 @@ class FanGUI:
             for fan in ("CPU", "GPU"):
                 self._set(
                     self.curve_detail[fan],
-                    text="该模式暂无官方基准数据：请切换到该模式读取一次后再编辑。",
+                    text="暂无官方基准数据：请切换到已连接的模式读取一次后再编辑。",
                 )
                 self.editors[fan].set_enabled(False)
             self._refresh_slot_buttons()
@@ -1970,8 +2181,10 @@ class FanGUI:
             "CPU": list(actual["CPU"]) if actual else None,
             "GPU": list(actual["GPU"]) if actual else None,
         }
+        key = self._draft_key()
+        self.selected_table = key
         sig = (
-            sel,
+            key,
             bool(slot.get("active")),
             tuple(floor["CPU"]), tuple(floor["GPU"]),
             tuple(labels["CPU"]), tuple(labels["GPU"]),
@@ -1981,22 +2194,22 @@ class FanGUI:
             tuple(actual["CPU"]) if actual else None,
             tuple(actual["GPU"]) if actual else None,
         )
-        if not force and sig == self._slot_sig.get(sel) and self._loaded_slot == sel:
+        if not force and sig == self._slot_sig.get(key) and self._loaded_slot == key:
             self._refresh_slot_buttons()
             return
-        self._slot_sig[sel] = sig
+        self._slot_sig[key] = sig
         self.draft_floor = floor
         self._curve_labels = labels
         self._curve_n = n_by
-        if sel in self.dirty_tables:
-            base = self.drafts.get(sel) or self.draft
+        if key in self.dirty_tables:
+            base = self.drafts.get(key) or self.draft
             self.draft = self._clamp_to(base, floor)
         else:
             base = want_custom or floor
             self.draft = self._clamp_to(base, floor)
-            self.drafts.pop(sel, None)
+            self.drafts.pop(key, None)
         self.draft_loaded = True
-        self._loaded_slot = sel
+        self._loaded_slot = key
         self._push_editors()
         self._refresh_curve_details()
         self._refresh_slot_buttons()
@@ -2134,17 +2347,17 @@ class FanGUI:
             extra.append(f"GPU 风扇 {gpu_rpm} RPM")
         if cpu_usage is not None:
             extra.append(f"CPU 占用 {cpu_usage}%")
-        custom_slots = [
-            slot.get("short_label") or slot.get("table")
-            for slot in d.get("slots") or []
-            if slot.get("has_custom")
-        ]
+        prof_bits = []
+        for src_key, src_data in (d.get("sources") or {}).items():
+            count = len(src_data.get("profiles") or [])
+            if count:
+                prof_bits.append(f"{SOURCE_LABELS.get(src_key, src_key)} {count}")
         self._set(
             self.curve_lbl,
             text=(
                 f"当前曲线  {self._curve_summary(d.get('curve'))}\n"
                 f"官方基准  {self._curve_summary(d.get('official_curve'))}\n"
-                f"已自定义  {'、'.join(custom_slots) if custom_slots else '无'}\n"
+                f"自定义挡位  {'、'.join(prof_bits) if prof_bits else '无'}\n"
                 f"固定最低  {int((d.get('fixed') or {}).get('percent', 40))}% · "
                 f"{'开' if (d.get('fixed') or {}).get('enabled') else '关'}\n"
                 + ("  ·  ".join(extra) if extra else "")
@@ -2224,25 +2437,34 @@ class FanGUI:
         wstate = "normal" if enabled else "disabled"
         slot = self._selected_slot(d) or {}
         slot_ok = self._valid_curve(slot.get("official"))
-        sel_active = bool(slot.get("active")) or self.selected_table == table
+        edit_src = self._edit_source_name(d)
+        edit_current = edit_src == d.get("source")
+        edit_data = self._source_data(d)
+        edit_fixed = edit_data.get("fixed") or {}
+        edit_temp = edit_data.get("temp") or {}
+        if not edit_current:
+            apply_text = f"保存到{SOURCE_LABELS.get(edit_src, edit_src)}（切换后生效）"
+        elif slot.get("profile_id"):
+            apply_text = "应用自定义挡位并保持"
+        else:
+            apply_text = "保存为新挡位（当前供电）"
         self._set(
             self.apply_curve_btn,
-            text=("应用自定义曲线并保持" if sel_active
-                  else "保存自定义曲线（切换到该模式后生效）"),
+            text=apply_text,
             state=wstate if slot_ok else "disabled",
+        )
+        can_restore = bool(
+            slot.get("has_custom")
+            or edit_fixed.get("enabled")
+            or edit_temp.get("enabled")
+            or (edit_current and (d.get("has_backup") or mode in ("curve", "temp")))
         )
         self._set(
             self.restore_btn,
-            text="恢复当前模式原曲线",
-            state="normal" if (
-                enabled and slot_ok and (
-                    slot.get("has_custom")
-                    or slot.get("official_source") == "backup"
-                    or (sel_active and (d.get("has_backup") or mode in ("curve", "temp")))
-                )
-            ) else "disabled",
+            text=("恢复当前供电原曲线" if edit_current else "清除该供电的控制设定"),
+            state="normal" if (enabled and can_restore) else "disabled",
         )
-        self._set(self.oem_btn, state=wstate if sel_active else "disabled")
+        self._set(self.oem_btn, state=wstate if edit_current else "disabled")
         self._set(
             self.boost_btn,
             text="关闭强冷" if str(be) == "1" else "开启强冷 100%",
@@ -2257,7 +2479,7 @@ class FanGUI:
         self.fixed_slider.set_enabled(enabled)
         self._set(self.fixed_btn, state=wstate)
         self._set(self.cb_adaptive, state=wstate)
-        temp_enabled = bool(tc.get("enabled"))
+        temp_enabled = bool((self._source_data(d).get("temp") or {}).get("enabled"))
         self._set(self.temp_apply_btn, state=wstate)
         self._set(
             self.temp_stop_btn,

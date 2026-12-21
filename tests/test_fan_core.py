@@ -273,7 +273,10 @@ class PowerPolicyTests(EngineTestBase):
             self.engine._evaluate(first=False)
         queued = self.drained()
         self.assertIn(("_pause", "power"), queued)
-        self.assertEqual(self.engine.state["desired"]["curves"]["M1T1"], curve)
+        expected = _clamp_curve(curve, OFFICIAL)
+        self.assertEqual(self.engine.state["desired"]["curves"]["M1T1"], expected)
+        profiles = self.engine.state["desired"]["sources"]["type_c"]["profiles"]
+        self.assertTrue(any(p["CPU"] == curve["CPU"] for p in profiles))
 
     def test_entering_allowed_source_queues_apply_desired(self):
         self.engine.state["desired"]["curves"]["M1T1"] = _flat_curve(70)
@@ -299,9 +302,9 @@ class PowerPolicyTests(EngineTestBase):
         self.drained()
         with mock.patch.object(fan_core, "classify_power", return_value="battery"):
             self.engine._evaluate(first=False)
-        self.assertEqual(self.drained(), [])
+        self.assertIn(("_apply_desired", "switch"), self.drained())
         self.assertEqual(self.engine.state["desired"]["table"], "M2T1")
-        self.assertIn("M1T1", self.engine.state["desired"]["curves"])
+        self.assertIn("M2T1", self.engine.state["desired"]["curves"])
 
     def test_change_power_policy_persists_and_reapplies(self):
         self.engine._request_fresh = mock.MagicMock(
@@ -615,7 +618,10 @@ class EvaluateAndRestoreTests(EngineTestBase):
         self.assertTrue(self.engine._restore_original())
         self.engine._write_curve_only.assert_called_once_with("M1T1", OFFICIAL)
         self.assertNotIn("M1T1", self.engine.state["desired"]["curves"])
-        self.assertIn("M2T1", self.engine.state["desired"]["curves"])
+        self.assertNotIn("M2T1", self.engine.state["desired"]["curves"])
+        profiles = self.engine.state["desired"]["sources"]["type_c"]["profiles"]
+        self.assertTrue(any(p["CPU"] == _flat_curve(50)["CPU"] for p in profiles))
+        self.assertIsNone(self.engine.state["desired"]["sources"]["type_c"]["profile"])
         self.assertFalse(self.engine.state["desired"]["temp"]["enabled"])
         self.assertNotIn("M1T1", self.engine.state["tables"])
 
@@ -1170,6 +1176,98 @@ class PollIntervalTests(EngineTestBase):
         self.engine.cmds.put(("visibility", False))
         self.engine._drain_commands()
         self.assertFalse(self.engine._ui_visible)
+
+
+class SourceProfileTests(EngineTestBase):
+    def test_profile_saved_for_other_source_only_persists(self):
+        self.engine._power_kind = "type_c"
+        self.engine._apply_desired = mock.MagicMock(return_value=True)
+        ok = self.engine._command_save_profile(
+            "battery", None, "夜间", [55] * 16, [45] * 16
+        )
+        self.assertTrue(ok)
+        sdes = self.engine.state["desired"]["sources"]["battery"]
+        self.assertEqual(sdes["profiles"][0]["name"], "夜间")
+        self.assertEqual(sdes["profile"], sdes["profiles"][0]["id"])
+        self.engine._apply_desired.assert_not_called()
+
+    def test_switching_source_materializes_its_profile_and_queues_apply(self):
+        self.engine.state["desired"]["sources"]["battery"] = {
+            "profiles": [{
+                "id": "b1", "name": "省电",
+                "CPU": [50] * 16, "GPU": [45] * 16,
+            }],
+            "profile": "b1",
+            "fixed": {"enabled": False, "percent": 40},
+            "temp": fan_core._default_temp(),
+        }
+        self.engine.state["desired"]["source"] = "type_c"
+        self.engine.state["tables"]["M1T1"] = {
+            "backup": {**OFFICIAL, "saved_at": "t"},
+        }
+        self.engine._power_kind = "type_c"
+        self.engine._gate_allowed = True
+        self.engine._last_table = "M1T1"
+        self.engine._status = self.status("M1T1", power="0")
+        self.engine._table = self.official_table("M1T1")
+        self.drained()
+        with mock.patch.object(fan_core, "classify_power", return_value="battery"):
+            self.engine._evaluate(first=False)
+        self.assertEqual(self.engine.state["desired"]["source"], "battery")
+        expected = _clamp_curve({"CPU": [50] * 16, "GPU": [45] * 16}, OFFICIAL)
+        self.assertEqual(self.engine.state["desired"]["curves"]["M1T1"], expected)
+        self.assertIn(("_apply_desired", "power"), self.drained())
+
+    def test_fixed_and_temp_are_stored_per_source(self):
+        self.engine._power_kind = "type_c"
+        self.engine._request_fresh = mock.MagicMock(
+            return_value=(self.status("M1T1"), self.official_table("M1T1"), True)
+        )
+        self.engine._apply_desired = mock.MagicMock(return_value=True)
+        self.assertTrue(self.engine._command_fixed(True, 55, "battery"))
+        self.assertTrue(self.engine._command_set_temp(True, 65, 62, "battery"))
+        sdes = self.engine.state["desired"]["sources"]["battery"]
+        self.assertEqual(sdes["fixed"], {"enabled": True, "percent": 55})
+        self.assertTrue(sdes["temp"]["enabled"])
+        self.assertEqual(sdes["temp"]["cpu_target"], 65)
+        self.assertFalse(self.engine.state["desired"]["fixed"]["enabled"])
+        self.engine._apply_desired.assert_not_called()
+
+    def test_rename_and_delete_profile(self):
+        self.engine._power_kind = "type_c"
+        self.engine._apply_desired = mock.MagicMock(return_value=True)
+        self.assertTrue(self.engine._command_save_profile(
+            "type_c", None, "旧名", [50] * 16, [50] * 16
+        ))
+        pid = self.engine.state["desired"]["sources"]["type_c"]["profile"]
+        self.assertTrue(self.engine._command_rename_profile("type_c", pid, "新名"))
+        self.assertEqual(
+            self.engine.state["desired"]["sources"]["type_c"]["profiles"][0]["name"], "新名"
+        )
+        self.assertTrue(self.engine._command_delete_profile("type_c", pid))
+        self.assertEqual(self.engine.state["desired"]["sources"]["type_c"]["profiles"], [])
+        self.assertIsNone(self.engine.state["desired"]["sources"]["type_c"]["profile"])
+
+    def test_v4_state_migrates_curves_into_profiles_for_every_source(self):
+        state = {
+            "version": 4,
+            "desired": {
+                "table": "M1T1",
+                "curves": {"M1T1": _flat_curve(60), "M2T1": _flat_curve(50)},
+                "temp": {"enabled": True, "cpu_target": 70, "gpu_target": 65},
+                "fixed": {"enabled": True, "percent": 45},
+            },
+            "tables": {},
+        }
+        path = Path(self.tmp.name) / "v4.json"
+        path.write_text(json.dumps(state), encoding="utf-8")
+        loaded = fan_core.load_state(path)
+        for src in ("ac", "type_c", "battery"):
+            src_data = loaded["desired"]["sources"][src]
+            self.assertEqual(len(src_data["profiles"]), 2)
+            self.assertEqual(src_data["profile"], "legacy-M1T1")
+            self.assertEqual(src_data["fixed"]["percent"], 45)
+            self.assertEqual(src_data["temp"]["cpu_target"], 70)
 
 
 if __name__ == "__main__":
