@@ -2023,6 +2023,13 @@ class FanGUI:
             self.edit_source = src
         return src
 
+    def _desired_curve_for(self, d=None) -> bool:
+        """True when the current power source has a selected custom profile."""
+        d = d or self.snap or {}
+        src = d.get("source")
+        sdata = (d.get("sources") or {}).get(src) or {}
+        return bool(sdata.get("selected"))
+
     def _source_data(self, d=None) -> dict:
         d = d or self.snap or {}
         return (d.get("sources") or {}).get(self._edit_source_name(d)) or {}
