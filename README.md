@@ -88,7 +88,7 @@
 
 ## 兼容旧版状态
 
-`%LOCALAPPDATA%\MechrevoFanGUI\state.json` 会自动从 v2 / v3 迁移到 v4（无需手工处理；v3.1.0 新增的 `desired.fixed` 与 `desired.temp.adaptive` 在旧状态中缺省为关闭）：
+`%LOCALAPPDATA%\MechrevoFanGUI\state.json` 会自动从 v2 / v3 / v4 迁移到 v5（无需手工处理；v5 起按供电保存挡位、固定最低转速与目标温度）：
 
 - v3 的单条全局 `desired.curve` 会归到最近一次活动的风扇表（`desired.curves.<表名>`），不会复制到所有模式；
 - 旧的“固定占空比”工作设定会转换为一条平直的自定义曲线，并在首次应用时按该模式官方基准抬升；

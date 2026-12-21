@@ -123,7 +123,7 @@
 
 ## 状态文件与兼容迁移
 
-位置：`%LOCALAPPDATA%\MechrevoFanGUI\state.json`（v4）。
+位置：`%LOCALAPPDATA%\MechrevoFanGUI\state.json`（v5）。
 
 - v3 的单条 `desired.curve` 迁移到最近一次活动的风扇表（`desired.curves.<表名>`）；无法确定归属时保留为 `desired.legacy_curve`，不会复制到所有模式。
 - v3.1.0 新增 `desired.fixed = {"enabled": bool, "percent": 0–100}` 与 `desired.temp.adaptive`；旧状态缺省为关闭。
