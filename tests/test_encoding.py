@@ -31,8 +31,12 @@ class EncodingTests(unittest.TestCase):
                 path.write_bytes(payload.encode(encoding))
                 loaded = load_state(path)
                 self.assertEqual(loaded["settings"]["last_percent"], 65)
-                self.assertFalse(loaded["settings"]["only_type_c"])
+                self.assertEqual(
+                    loaded["settings"]["power_policy"],
+                    {"ac": True, "type_c": True, "battery": True},
+                )
                 self.assertEqual(loaded["desired"]["table"], "测试表")
+                self.assertEqual(loaded["desired"]["curves"]["测试表"]["CPU"], [65] * 16)
 
     def test_save_state_always_writes_utf8(self):
         with tempfile.TemporaryDirectory() as tmp:
