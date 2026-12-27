@@ -50,7 +50,7 @@ APP_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_NAME
 STATE_PATH = APP_DIR / "state.json"
 LOG_PATH = APP_DIR / "actions.log"
 
-STATE_VERSION = 5
+STATE_VERSION = 6
 CURVE_POINTS = 16
 MIN_DUTY = 0
 MAX_DUTY = 100
@@ -140,7 +140,7 @@ def _clean_duties(arr):
         return None
     try:
         return [max(0, min(100, int(x))) for x in arr]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -289,6 +289,21 @@ def _rec_applied(rec):
     if not isinstance(rec, dict):
         return None
     return _clean_curve_dict(rec.get("applied"))
+
+
+def _owns_live_curve(rec, live) -> bool:
+    if live is None:
+        return False
+    pending = (rec or {}).get("pending_write")
+    if pending:
+        return all(live[fan] in (pending["before"][fan], pending["target"][fan])
+                   for fan in ("CPU", "GPU"))
+    applied = _rec_applied(rec)
+    return _same_curve(live, applied) or _partially_matched(live, applied)
+
+
+def _has_override(rec) -> bool:
+    return bool((rec or {}).get("pending_write") or _rec_applied(rec))
 
 
 def _official_curve(rec, live):
@@ -706,64 +721,90 @@ def _profile_curve(profiles, pid):
 
 def _selected_profile(des: dict, source: str):
     s = _source_state(des, source)
+    if "active" in s:
+        return s["active"]
     return _profile_curve(s["profiles"], s.get("profile"))
 
 
-def _load_source(raw) -> dict:
+def _config_controls(config) -> bool:
+    return bool(config and (config["curve_enabled"] or config["fixed"]["enabled"]
+                            or config["temp"]["enabled"]))
+
+
+def _clean_config(raw, fallback_fixed=None, fallback_temp=None):
+    if not isinstance(raw, dict):
+        return None
+    curve = _clean_curve_dict(raw)
+    curve_enabled = _sbool(raw.get("curve_enabled", curve is not None))
+    if curve_enabled and curve is None:
+        return None
+    return {
+        "id": str(raw.get("id") or "").strip()[:24] or uuid.uuid4().hex[:8],
+        "name": _clean_profile_name(raw.get("name"), "自定义配置"),
+        "curve_enabled": curve_enabled,
+        **(curve or {}),
+        "fixed": _load_fixed(raw.get("fixed") or fallback_fixed),
+        "temp": _load_temp(raw.get("temp") or fallback_temp),
+    }
+
+
+def _load_fixed(raw) -> dict:
+    if not isinstance(raw, dict):
+        return _default_fixed()
+    percent = _to_int(raw.get("percent"))
+    return {"enabled": _sbool(raw.get("enabled")),
+            "percent": 40 if percent is None else _clamp_int(percent, 0, 100)}
+
+
+def _load_temp(raw, keep_offsets=False) -> dict:
+    if not isinstance(raw, dict):
+        return _default_temp()
+    return {
+        "enabled": _sbool(raw.get("enabled")),
+        "cpu_target": _clamp_target(raw.get("cpu_target"), TEMP_CPU_DEFAULT),
+        "gpu_target": _clamp_target(raw.get("gpu_target"), TEMP_GPU_DEFAULT),
+        "adaptive": _sbool(raw.get("adaptive")),
+        "offset_cpu": _clamp_int(_to_int(raw.get("offset_cpu")) or 0, 0, 100) if keep_offsets else 0,
+        "offset_gpu": _clamp_int(_to_int(raw.get("offset_gpu")) or 0, 0, 100) if keep_offsets else 0,
+    }
+
+
+def _load_source(raw, migrate_profiles=False) -> dict:
     out = _default_source()
     if not isinstance(raw, dict):
+        if migrate_profiles:
+            out["active"] = None
         return out
+    profiles = raw.get("profiles")
     seen = set()
-    for obj in raw.get("profiles") or []:
+    for obj in profiles if isinstance(profiles, list) else []:
         if not isinstance(obj, dict):
             continue
-        curve = _clean_curve_dict(obj)
-        if curve is None:
+        profile = _clean_config(obj, raw.get("fixed"), raw.get("temp"))
+        if profile is None:
             continue
-        pid = str(obj.get("id") or "").strip()[:24]
-        if not pid or pid in seen:
-            pid = uuid.uuid4().hex[:8]
-        seen.add(pid)
-        out["profiles"].append({
-            "id": pid,
-            "name": _clean_profile_name(obj.get("name")),
-            "CPU": curve["CPU"],
-            "GPU": curve["GPU"],
-        })
+        if profile["id"] in seen:
+            profile["id"] = uuid.uuid4().hex[:8]
+        seen.add(profile["id"])
+        out["profiles"].append(profile)
     selected = raw.get("profile")
     if isinstance(selected, str) and _profile_curve(out["profiles"], selected):
         out["profile"] = selected
-    elif out["profiles"]:
+    elif "profile" not in raw and out["profiles"]:
         out["profile"] = out["profiles"][0]["id"]
-    fixed = raw.get("fixed")
-    if isinstance(fixed, dict):
-        enabled = fixed.get("enabled")
-        out["fixed"]["enabled"] = enabled if isinstance(enabled, bool) else _sbool(enabled)
-        out["fixed"]["percent"] = _clamp_int(
-            _to_int(fixed.get("percent")) or 0, 0, 100
-        )
-    temp = raw.get("temp")
-    if isinstance(temp, dict):
-        out["temp"]["enabled"] = (
-            temp.get("enabled") if isinstance(temp.get("enabled"), bool)
-            else _sbool(temp.get("enabled"))
-        )
-        out["temp"]["cpu_target"] = _clamp_target(
-            temp.get("cpu_target"), TEMP_CPU_DEFAULT
-        )
-        out["temp"]["gpu_target"] = _clamp_target(
-            temp.get("gpu_target"), TEMP_GPU_DEFAULT
-        )
-        out["temp"]["adaptive"] = (
-            temp.get("adaptive") if isinstance(temp.get("adaptive"), bool)
-            else _sbool(temp.get("adaptive"))
-        )
-        out["temp"]["offset_cpu"] = _clamp_int(
-            _to_int(temp.get("offset_cpu")) or 0, 0, 100
-        )
-        out["temp"]["offset_gpu"] = _clamp_int(
-            _to_int(temp.get("offset_gpu")) or 0, 0, 100
-        )
+    out["fixed"] = _load_fixed(raw.get("fixed"))
+    out["temp"] = _load_temp(raw.get("temp"), keep_offsets=True)
+    if "active" in raw:
+        out["active"] = _clean_config(raw["active"])
+    elif migrate_profiles:
+        selected = _profile_curve(out["profiles"], out["profile"])
+        if selected is None and (out["fixed"]["enabled"] or out["temp"]["enabled"]):
+            selected = _clean_config({"name": "旧版温控"}, out["fixed"], out["temp"])
+            out["profiles"].append(selected)
+        out["active"] = copy.deepcopy(selected)
+    if "active" in out:
+        active = out["active"]
+        out["profile"] = active["id"] if active else None
     return out
 
 
@@ -880,6 +921,12 @@ def _load_power_policy(settings: dict) -> dict:
 def _load_table_record(rec) -> dict:
     clean = {}
     bak = _backup_curve(rec)
+    pending = rec.get("pending_write")
+    if isinstance(pending, dict):
+        before = _clean_curve_dict(pending.get("before"))
+        target = _clean_curve_dict(pending.get("target"))
+        if before and target:
+            clean["pending_write"] = {"before": before, "target": target}
     if bak is not None:
         clean["backup"] = {
             "CPU": bak["CPU"],
@@ -930,7 +977,7 @@ def _load_desired(raw_des, tables) -> dict:
                 des["curves"][name] = {"CPU": list(applied["CPU"]), "GPU": list(applied["GPU"])}
                 des["table"] = name
                 break
-        return des
+        raw_des = {}
 
     raw_curves = raw_des.get("curves")
     has_curves_key = isinstance(raw_curves, dict)
@@ -1001,19 +1048,18 @@ def _load_desired(raw_des, tables) -> dict:
 
     if table_value:
         des["table"] = table_value
-    b = raw_des.get("boost")
-    if b is None or isinstance(b, bool):
-        des["boost"] = b
-
     raw_sources = raw_des.get("sources")
     if isinstance(raw_sources, dict):
         for src in POWER_KEYS:
-            des["sources"][src] = _load_source(raw_sources.get(src))
+            des["sources"][src] = _load_source(raw_sources.get(src), migrate_profiles=True)
         source_value = raw_des.get("source")
         des["source"] = source_value if source_value in POWER_KEYS else "type_c"
     else:
         des["sources"] = _sources_from_legacy(des)
+        for src, settings in des["sources"].items():
+            des["sources"][src] = _load_source(settings, migrate_profiles=True)
         des["source"] = "type_c"
+    des["boost"] = None
     return des
 
 
@@ -1113,16 +1159,17 @@ class FanEngine(threading.Thread):
     """Background worker owning the MQTT connection and all fan writes.
 
     UI commands are queued as tuples on ``cmds``:
-        ("apply_curve", cpu_duties16, gpu_duties16)   save + apply custom curve
-        ("set_manual", cpu_pct, gpu_pct_or_None)      flat curve shortcut
-        ("set_temp", enabled, cpu_target, gpu_target) target-temperature control
-        ("boost", bool)                               remembered boost intent
-        ("restore_original",)                         restore the pre-change backup
-        ("restore_oem",)                              OEM default curve for this table
-        ("set_setting", key, value)                   bool settings and power policy
-        ("quit",)                                     exit (optional restore-on-exit)
+        ("save_config", source, config, request_id)
+        ("activate_config", source, profile_id_or_none, request_id)
+        ("delete_config", source, profile_id, request_id)
+        ("boost", enabled)
+        ("restore_oem",)
+        ("restore_all",)
+        ("set_setting", key, value)
+        ("quit",)
     Messages emitted to ``emit``:
         {"type": "state", "data": {...}}
+        {"type": "config_result", "request_id": ..., "ok": bool, "profile_id": ..., "message": str}
         {"type": "log", "text": str, "level": str, "time": "HH:MM:SS"}
         {"type": "closed"}
     """
@@ -1156,6 +1203,9 @@ class FanEngine(threading.Thread):
         self._seen_curves = {}
         self._power_kind = "unknown"
         self._gate_allowed = None
+        self._config_context = None
+        self._config_outcome = None
+        self._config_write_context = None
 
         self._orig_monitor_on = None
         self._monitor_changed = False
@@ -1275,7 +1325,8 @@ class FanEngine(threading.Thread):
         if src not in POWER_KEYS:
             src = "type_c"
         if (
-            not any(_source_state(des, k)["profiles"] for k in POWER_KEYS)
+            not self._uses_configs()
+            and not any(_source_state(des, k)["profiles"] for k in POWER_KEYS)
             and des.get("curves")
         ):
             # Pre-v5 live state (or a test writing legacy curves directly):
@@ -1283,6 +1334,15 @@ class FanEngine(threading.Thread):
             des["sources"] = _sources_from_legacy(des)
         sdes = _source_state(des, src)
         prof = _selected_profile(des, src)
+        if "active" in sdes:
+            des["curves"] = {}
+            if prof and prof["curve_enabled"] and active_name:
+                des["curves"][active_name] = _clean_curve_dict(prof)
+            des["temp"] = copy.deepcopy(prof["temp"]) if prof else _default_temp()
+            des["fixed"] = copy.deepcopy(prof["fixed"]) if prof else _default_fixed()
+            des["source"] = src
+            des["table"] = active_name
+            return src
         wanted = {"CPU": prof["CPU"], "GPU": prof["GPU"]} if prof else None
         curves = {}
         for table in MODE_TABLE_SLOTS:
@@ -1310,25 +1370,45 @@ class FanEngine(threading.Thread):
         src = des.get("source")
         return src if src in POWER_KEYS else "type_c"
 
-    def _source_entries(self) -> dict:
+    def _uses_configs(self) -> bool:
+        return any("active" in src for src in self.state["desired"]["sources"].values())
+
+    def _control_status(self, src, active, power, name, applying):
+        if not self.connected:
+            return "offline"
+        if src != power:
+            return "waiting" if active else "auto"
+        st = self._status or {}
+        if self._safety or _sbool(st.get("FAN_SafetyProtect")):
+            return "protection"
+        if _sbool(st.get("FanBoostEnable")):
+            return "boost"
+        if (src, name) == self._config_context and self._config_outcome in ("failed", "yielded"):
+            return self._config_outcome
+        if not _config_controls(active):
+            return "auto"
+        if not power_allowed(src, self._power_policy()):
+            return "paused"
+        if applying and (src, name) == self._config_context and self._config_outcome == "applied":
+            return "applied"
+        return "pending"
+
+    def _source_entries(self, power, name, applying) -> dict:
         des = self.state["desired"]
         out = {}
         for src in POWER_KEYS:
             sdes = _source_state(des, src)
-            profiles = [
-                {
-                    "id": p["id"],
-                    "name": p["name"],
-                    "CPU": list(p["CPU"]),
-                    "GPU": list(p["GPU"]),
-                }
-                for p in sdes["profiles"]
-            ]
+            profiles = copy.deepcopy(sdes["profiles"])
+            active = sdes.get("active")
+            saved = _profile_curve(profiles, active["id"]) if active else None
             out[src] = {
                 "label": POWER_LABELS.get(src, src),
                 "current": src == self._power_kind,
                 "profiles": profiles,
                 "selected": sdes.get("profile"),
+                "active": copy.deepcopy(active),
+                "update_available": saved is not None and saved != active,
+                "control_status": self._control_status(src, active, power, name, applying),
                 "fixed": copy.deepcopy(sdes["fixed"]),
                 "temp": copy.deepcopy(sdes["temp"]),
             }
@@ -1472,7 +1552,7 @@ class FanEngine(threading.Thread):
             "mode_info": mode_info(st),
             "slots": self._slot_entries(name, curve),
             "source": power_kind,
-            "sources": self._source_entries(),
+            "sources": self._source_entries(power_kind, name, applying),
             "duty": _to_int(info.get("CpuFanDuty")),
             "rpm": _to_int(info.get("CpuFanRpm")),
             "gpu_rpm": _to_int(info.get("GpuFanRpm")),
@@ -1544,7 +1624,8 @@ class FanEngine(threading.Thread):
             return None
         t0 = time.time()
         c.publish(fc.FAN_CONTROL, {"Action": "GET_FAN_SPEED_CURVE_SETTING"})
-        self._pump_until(lambda: c.arrival.get("Fan/Table", 0.0) > t0, timeout)
+        if not self._pump_until(lambda: c.arrival.get("Fan/Table", 0.0) > t0, timeout):
+            return None
         tb = fc.jget("Fan/Table", c.cache)
         if tb is not None:
             self._table = tb
@@ -1570,8 +1651,11 @@ class FanEngine(threading.Thread):
         self._write_curve_only(name, curve)
         tb = self._read_table(name, 2.5)
         cur = _curve_duties(tb) if tb and tb.get("Name") == name else None
-        if _same_curve(cur, curve):
+        if _same_curve(cur, curve) and (self._config_write_context is None
+                                        or _sbool(tb.get("FanControlRespective"))):
             return True
+        if self._config_write_context is not None:
+            return False
         self._write_curve_only(name, curve)
         tb = self._read_table(name, 3.0)
         cur = _curve_duties(tb) if tb and tb.get("Name") == name else None
@@ -1647,6 +1731,7 @@ class FanEngine(threading.Thread):
         self._gate_allowed = None
         self._power_kind = "unknown"
         self._seen_curves.clear()
+        self._config_context = self._config_outcome = None
         self._temp_last_write = 0.0
         self._temp_smooth.clear()
         self._temp_trend.clear()
@@ -1691,6 +1776,8 @@ class FanEngine(threading.Thread):
         try:
             while not self._stop_evt.is_set():
                 if self.c is None:
+                    if self._drain_commands():
+                        break
                     try:
                         self._connect()
                         self._last_poll = 0.0
@@ -1750,6 +1837,9 @@ class FanEngine(threading.Thread):
                     # Refresh immediately when the window is shown again.
                     self._last_poll = 0.0
                 self._ui_visible = visible
+                continue
+            if kind in ("save_config", "activate_config", "delete_config"):
+                self._run_config_command(*item)
                 continue
             if kind == "set_setting":
                 key = item[1]
@@ -1870,6 +1960,77 @@ class FanEngine(threading.Thread):
         self._log(f"设置：在{POWER_LABELS.get(source, source)}时应用控制 → {'开' if value else '关'}")
         return self._apply_desired("gate")
 
+    def _run_config_command(self, command, source, value, request_id):
+        ok = False
+        pid = None
+        message = "该供电类型不可用。"
+        if source in POWER_KEYS:
+            self._busy = "正在保存配置…" if command == "save_config" else "正在更新配置…"
+            try:
+                ok, pid, message = self._update_config(command, source, value)
+            finally:
+                self._busy = ""
+        self._log(message, "info" if ok else "error")
+        self._emit_state()
+        self._emit({"type": "config_result", "request_id": request_id,
+                    "ok": ok, "profile_id": pid, "message": message})
+
+    def _update_config(self, command, source, value):
+        des = self.state["desired"]
+        previous = des["sources"]
+        sources = {src: _load_source(previous.get(src), migrate_profiles=True) for src in POWER_KEYS}
+        updated = sources[source]
+        library = updated["profiles"]
+        active = updated["active"]
+        pid = value
+        if command == "save_config":
+            profile = _clean_config(value)
+            if profile is None:
+                return False, None, "曲线配置无效。CPU 和 GPU 各需要 16 个占空比。"
+            pid = profile["id"]
+            existing = _profile_curve(library, pid)
+            if existing is None and value.get("id"):
+                return False, pid, "这套配置已不存在。"
+            if existing is None:
+                library.append(profile)
+            else:
+                library[library.index(existing)] = profile
+            message = f"已保存「{profile['name']}」到配置库。"
+        elif command == "delete_config":
+            profile = _profile_curve(library, pid)
+            if profile is None:
+                return False, pid, "这套配置已不存在。"
+            library.remove(profile)
+            if active and active["id"] == pid:
+                updated["active"] = None
+            message = f"已删除「{profile['name']}」。"
+        else:
+            profile = _profile_curve(library, pid)
+            if pid is not None and profile is None:
+                return False, pid, "这套配置已不存在。"
+            updated["active"] = copy.deepcopy(profile)
+            message = f"已选用「{profile['name']}」。" if profile else "已设为跟随控制台。"
+
+        selected = updated["active"]
+        updated["profile"] = selected["id"] if selected else None
+        updated["fixed"] = copy.deepcopy(selected["fixed"]) if selected else _default_fixed()
+        updated["temp"] = copy.deepcopy(selected["temp"]) if selected else _default_temp()
+        des["sources"] = sources
+        if not save_state(self.state, self.state_path):
+            des["sources"] = previous
+            return False, pid, "写入配置文件失败。请检查目录权限或磁盘空间后重试。"
+
+        should_apply = command == "activate_config" or (command == "delete_config" and active != selected)
+        if should_apply and self.c is not None:
+            try:
+                if not self._apply_config_for_source(source):
+                    message += " 风扇设定等待应用，请查看概览。"
+            except (OSError, RuntimeError, ValueError) as exc:
+                self._config_outcome = "failed"
+                self._log(f"应用配置失败：{exc}", "error")
+                message += " 风扇应用失败，请查看运行日志。"
+        return True, pid, message
+
     def _current_poll_interval(self) -> float:
         """Poll less often when tray-hidden and nothing needs closed-loop control."""
         if not self._ui_visible:
@@ -1958,9 +2119,16 @@ class FanEngine(threading.Thread):
         requested = _clean_curve_dict(curve)
         if requested is None:
             raise ValueError("曲线数据无效（需要 CPU/GPU 各 16 个 0–100 的值）")
-        st, tb, _ = self._request_fresh(2.5)
+        st, tb, fresh = self._request_fresh(2.5)
         if not st:
             raise RuntimeError("未收到 Fan/Status 回复")
+        context = self._config_write_context
+        if context is not None and (
+            not fresh or context != (classify_power(st), st.get("FAN_TableName"))
+            or _sbool(st.get("FanBoostEnable"))
+        ):
+            self._log("供电、风扇表或强冷状态发生变化，本次曲线写入已取消。", "warn")
+            return False
         if _sbool(st.get("FAN_SafetyProtect")):
             self._safety = True
             self._log("固件风扇保护生效中，已取消应用风扇曲线。", "warn")
@@ -1983,16 +2151,8 @@ class FanEngine(threading.Thread):
             raise RuntimeError("未取到当前风扇曲线")
 
         rec = self.state["tables"].setdefault(name, {})
-        prev_applied = _rec_applied(rec)
         cur_resp = bool(tb.get("FanControlRespective")) if isinstance(tb, dict) else False
-        if not (
-            rec.get("backup")
-            and prev_applied is not None
-            and (
-                _same_curve(live, prev_applied)
-                or _partially_matched(live, prev_applied)
-            )
-        ):
+        if not (rec.get("backup") and _owns_live_curve(rec, live)):
             # First time taking over this table, or somebody else changed the
             # curve since our last write: current curve becomes the baseline.
             # A half-written own curve after a forced reboot keeps the old backup.
@@ -2009,6 +2169,17 @@ class FanEngine(threading.Thread):
 
         if _sbool(st.get("FanBoostEnable")):
             self._boost_change(False)
+
+        if context is not None:
+            previous_pending = rec.get("pending_write")
+            rec["pending_write"] = {"before": live, "target": target}
+            if not save_state(self.state, self.state_path):
+                if previous_pending is not None:
+                    rec["pending_write"] = previous_pending
+                else:
+                    rec.pop("pending_write", None)
+                self._log("无法保存恢复记录，本次曲线写入已取消。", "error")
+                return False
 
         # The EC only follows the universal fan table when split tables are
         # enabled (0x7C5 bit7). The OEM action also persists the flag in the
@@ -2033,6 +2204,7 @@ class FanEngine(threading.Thread):
             "at": _now_iso(),
             "offset": {"CPU": 0, "GPU": 0},
         }
+        rec.pop("pending_write", None)
         for legacy in ("manual", "manual_gpu", "manual_at", "released_at"):
             rec.pop(legacy, None)
         self.state["settings"]["last_percent"] = int(round(sum(target["CPU"]) / CURVE_POINTS))
@@ -2110,6 +2282,10 @@ class FanEngine(threading.Thread):
         name = st.get("FAN_TableName")
         if not name:
             return
+        config_mode = self._uses_configs()
+        if config_mode and (self._config_context != (self._power_kind, name)
+                            or self._config_outcome != "applied"):
+            return
         rec = self.state["tables"].get(name)
         applied = _rec_applied(rec)
         if applied is None:
@@ -2159,8 +2335,9 @@ class FanEngine(threading.Thread):
             return
 
         changed_offsets = (new_cpu != old_cpu) or (new_gpu != old_gpu)
-        temp["offset_cpu"] = new_cpu
-        temp["offset_gpu"] = new_gpu
+        if not config_mode or _same_curve(effective, applied):
+            temp["offset_cpu"] = new_cpu
+            temp["offset_gpu"] = new_gpu
         if _same_curve(effective, applied):
             if changed_offsets:
                 save_state(self.state, self.state_path)
@@ -2169,13 +2346,18 @@ class FanEngine(threading.Thread):
             return
 
         self._temp_last_write = time.time()
+        if config_mode:
+            self._config_write_context = self._config_context
         try:
-            self._apply_temp_curve(effective, name, new_cpu, new_gpu)
+            if not self._apply_temp_curve(effective, name, new_cpu, new_gpu) and config_mode:
+                self._config_outcome = "failed"
         except (OSError, RuntimeError, ValueError) as exc:
             self._log(f"目标温度控制写入失败：{exc}", "error")
             if self.c is not None:
                 self._disconnect(f"与 GCUService 的连接中断：{exc}")
             return
+        finally:
+            self._config_write_context = None
         # Refresh live view after a successful dynamic write.
         try:
             self._poll(emit=True)
@@ -2348,24 +2530,31 @@ class FanEngine(threading.Thread):
         """Write one table's backup back and drop its applied override."""
         rec = self.state["tables"].get(name)
         applied = _rec_applied(rec)
-        if applied is None:
+        if applied is None and not (rec or {}).get("pending_write"):
             return False
         bak = _backup_curve(rec)
         if bak is None:
             rec.pop("applied", None)
+            rec.pop("pending_write", None)
             return False
-        if live is not None and (
-            _same_curve(live, applied) or _partially_matched(live, applied)
-        ):
+        if _owns_live_curve(rec, live):
             self._write_curve_only(name, bak)
+            if self._uses_configs():
+                tb = self._read_table(name)
+                readback = _curve_duties(tb) if tb and tb.get("Name") == name else None
+                if not _same_curve(readback, bak):
+                    self._log(f"{log_prefix}：{name} 原曲线回读不一致，已保留恢复记录。", "error")
+                    return False
             self._set_respective(name, _backup_respective(rec))
             self._seen_curves[name] = {"CPU": list(bak["CPU"]), "GPU": list(bak["GPU"])}
             rec.pop("applied", None)
+            rec.pop("pending_write", None)
             self._log(f"{log_prefix}：{table_label(name)}（{name}）已恢复为改动前的原曲线。")
             return True
         if live is not None:
             rec["backup"] = _make_backup(live, bool(cur_resp))
         rec.pop("applied", None)
+        rec.pop("pending_write", None)
         self._log(
             f"{log_prefix}：{name} 曲线已被其他程序修改，保留现状并结束手动控制。",
             "warn",
@@ -2564,17 +2753,93 @@ class FanEngine(threading.Thread):
 
     def _command_boost(self, want) -> bool:
         want = bool(want)
-        st, _, _ = self._request_fresh(2.0)
-        if not st:
+        st, _, fresh = self._request_fresh(2.0, with_table=False)
+        if not st or not fresh:
             raise RuntimeError("未收到 Fan/Status 回复")
-        self.state["desired"]["boost"] = want
-        save_state(self.state, self.state_path)
-        return self._apply_desired("user")
+        if _sbool(st.get("FAN_SafetyProtect")):
+            self._log("固件风扇保护生效中，已取消强冷切换。", "warn")
+            return False
+        if not self._boost_change(want):
+            return False
+        self._config_context = self._config_outcome = None
+        return want or self._apply_desired("boost")
+
+    def _apply_config_for_source(self, source) -> bool:
+        st, tb, fresh = self._request_fresh(2.5)
+        if not fresh or not st:
+            self._config_context = (source, (self._status or {}).get("FAN_TableName"))
+            self._config_outcome = "failed"
+            return False
+        if classify_power(st) != source:
+            return True
+        return self._apply_config_state(st, tb)
+
+    def _apply_config_state(self, st, tb) -> bool:
+        source = classify_power(st)
+        name = st.get("FAN_TableName")
+        self._power_kind = source
+        self._safety = _sbool(st.get("FAN_SafetyProtect"))
+        self._gate_allowed = power_allowed(source, self._power_policy())
+        self._config_context = (source, name)
+        self._config_outcome = "pending"
+        if source in POWER_KEYS:
+            self._materialize_source(source, active_name=name)
+        self._temp_smooth.clear()
+        self._temp_trend.clear()
+        if self._safety or _sbool(st.get("FanBoostEnable")):
+            return False
+        live = _curve_duties(tb) if tb and tb.get("Name") == name else None
+        if live is None:
+            self._config_outcome = "failed"
+            return False
+
+        rec = self.state["tables"].get(name) or {}
+        applied = _rec_applied(rec)
+        if not self._gate_allowed or not _desired_active(self.state["desired"]):
+            if _has_override(rec):
+                if source not in POWER_KEYS:
+                    return False
+                self._restore_table_override(name, live, _sbool(tb.get("FanControlRespective")),
+                                             log_prefix="跟随控制台")
+                save_state(self.state, self.state_path)
+                if _has_override(rec):
+                    self._config_outcome = "failed"
+                    return False
+            self._config_outcome = "auto"
+            return True
+
+        floor = live
+        if _owns_live_curve(rec, live):
+            floor = _backup_curve(rec) or live
+        des = self.state["desired"]
+        custom = _desired_curve_for(des, name)
+        target = _clamp_curve(custom, floor) if custom else floor
+        if des["fixed"]["enabled"]:
+            target = _fixed_min_curve(target, des["fixed"]["percent"])
+
+        verified = not rec.get("pending_write") and _same_curve(live, target) and _same_curve(applied, target) and _sbool(
+            tb.get("FanControlRespective")
+        )
+        if not verified:
+            self._config_write_context = (source, name)
+            try:
+                verified = self._apply_curve(target, "temp" if des["temp"]["enabled"] else "curve",
+                                             "config", announce=True)
+            finally:
+                self._config_write_context = None
+        self._config_outcome = "applied" if verified else "failed"
+        return bool(verified)
 
     def _apply_desired(self, source: str = "user") -> bool:
-        st, tb, _ = self._request_fresh(2.5)
+        st, tb, fresh = self._request_fresh(2.5)
         if not st:
             raise RuntimeError("未收到 Fan/Status 回复")
+        if self._uses_configs():
+            if not fresh:
+                self._config_context = (classify_power(st), st.get("FAN_TableName"))
+                self._config_outcome = "failed"
+                return False
+            return self._apply_config_state(st, tb)
         if _sbool(st.get("FAN_SafetyProtect")):
             self._safety = True
             self._log("固件风扇保护生效中，未应用风扇设定。", "warn")
@@ -2719,23 +2984,25 @@ class FanEngine(threading.Thread):
 
     def _restore_all(self) -> bool:
         """Restore every overridden table; keep saved profiles but deselect them."""
-        st, _, _ = self._request_fresh(2.0)
-        if not st:
+        st, _, fresh = self._request_fresh(2.0)
+        if not st or not fresh:
             raise RuntimeError("未收到 Fan/Status 回复")
         if _sbool(st.get("FAN_SafetyProtect")):
             self._log("固件风扇保护生效中，已取消还原。", "warn")
             return False
-        if _sbool(st.get("FanBoostEnable")):
-            self._boost_change(False)
+        if _sbool(st.get("FanBoostEnable")) and not self._boost_change(False):
+            return False
         self._restore_manual_overrides(keep_backups=False, prefix="恢复全部模式")
         for n in list(self.state["tables"]):
-            if _rec_applied(self.state["tables"][n]) is None:
+            if not _has_override(self.state["tables"][n]):
                 self.state["tables"].pop(n, None)
         self._boost_prev = None
         des = self.state["desired"]
         for src in POWER_KEYS:
             sdes = _source_state(des, src)
             sdes["profile"] = None
+            if "active" in sdes:
+                sdes["active"] = None
             sdes["fixed"] = _default_fixed()
             sdes["temp"] = _default_temp()
         des["curves"] = {}
@@ -2743,7 +3010,13 @@ class FanEngine(threading.Thread):
         des["fixed"] = _default_fixed()
         des["table"] = None
         des["boost"] = None
-        save_state(self.state, self.state_path)
+        self._config_context = self._config_outcome = None
+        if not save_state(self.state, self.state_path):
+            self._log("保存全部配置的还原状态失败。", "error")
+            return False
+        if any(_has_override(rec) for rec in self.state["tables"].values()):
+            self._log("部分风扇表未能确认还原，已保留备份和恢复记录。", "warn")
+            return False
         self._log(
             "已恢复全部模式的改动前原曲线，并清除三个供电的挡位选择与目标温度设定；"
             "已保存的挡位仍保留。"
@@ -2751,23 +3024,47 @@ class FanEngine(threading.Thread):
         return True
 
     def _restore_oem(self) -> bool:
-        st, tb, _ = self._request_fresh(2.5)
+        st, tb, fresh = self._request_fresh(2.5)
         if not st:
             raise RuntimeError("未收到 Fan/Status 回复")
+        if not fresh:
+            self._log("未读到实时风扇表，已取消恢复 OEM 默认曲线。", "warn")
+            return False
         if _sbool(st.get("FAN_SafetyProtect")):
             self._log("固件风扇保护生效中，已取消还原。", "warn")
             return False
         name = st.get("FAN_TableName")
         if not name:
             raise RuntimeError("未取到当前风扇表名")
-        if _sbool(st.get("FanBoostEnable")):
-            self._boost_change(False)
+        if _sbool(st.get("FanBoostEnable")) and not self._boost_change(False):
+            return False
+        source = classify_power(st)
+        if source not in POWER_KEYS:
+            self._log("当前供电未知，已取消恢复 OEM 默认曲线。", "warn")
+            return False
         c = self.c
         if c is None:
             raise RuntimeError("尚未连接到 GCUService")
         c.publish(fc.FAN_CONTROL, {"Action": "RESTORE_FAN_SPEED_CURVE_SETTING", "Name": name})
         time.sleep(1.0)
         tb2 = self._read_table(name, 3.0)
+        if self._uses_configs():
+            curve = _curve_duties(tb2) if tb2 and tb2.get("Name") == name else None
+            self._config_context = (source, name)
+            if curve is None:
+                self._config_outcome = "failed"
+                self._log("未能确认 OEM 默认曲线，已保留原备份和配置选择。", "error")
+                return False
+            sdes = _source_state(self.state["desired"], source)
+            sdes.update(active=None, profile=None, fixed=_default_fixed(), temp=_default_temp())
+            self.state["tables"].pop(name, None)
+            self._materialize_source(source, active_name=name)
+            self._config_outcome = "auto"
+            if not save_state(self.state, self.state_path):
+                self._log("已恢复当前表，保存配置选择失败。", "error")
+                return False
+            self._log(f"{name} 已通过原厂服务恢复默认曲线。当前供电已设为跟随控制台。")
+            return True
         try:
             restored_resp = bool(tb2.get("FanControlRespective")) if isinstance(tb2, dict) else False
             self._set_respective(name, restored_resp)
@@ -2818,7 +3115,9 @@ class FanEngine(threading.Thread):
         if self._boost_prev is None:
             return
         try:
-            st, _, _ = self._request_fresh(1.5)
+            st, _, fresh = self._request_fresh(1.5)
+            if not fresh or not st or _sbool(st.get("FAN_SafetyProtect")):
+                return
             cur = _sbool((st or self._status or {}).get("FanBoostEnable"))
             if cur != self._boost_prev:
                 ok = self._set_boost_raw(bool(self._boost_prev))
@@ -2834,16 +3133,21 @@ class FanEngine(threading.Thread):
         Inactive tables are written first; the active table's final curve is
         written last so the EC ends up holding the active table's curve."""
         tables = self.state["tables"]
-        names = [n for n, r in tables.items() if _rec_applied(r) is not None]
+        names = [n for n, r in tables.items() if _has_override(r)]
         if not names:
             return
         st = tb = None
+        fresh = False
         try:
-            st, tb, _ = self._request_fresh(2.0)
+            st, tb, fresh = self._request_fresh(2.0)
         except (OSError, RuntimeError, ValueError) as exc:
             self._log(f"{prefix}：无法读取当前状态（{exc}）。", "warn")
         active_name = (st or {}).get("FAN_TableName")
         active_curve = _curve_duties(tb) if tb and tb.get("Name") == active_name else None
+        if self._uses_configs() and (not fresh or active_curve is None
+                                     or _sbool(st.get("FAN_SafetyProtect"))):
+            self._log(f"{prefix}：当前无法安全确认风扇表，已保留恢复记录。", "warn")
+            return
         orig_resp = {n: _backup_respective(tables.get(n)) for n in names}
 
         wrote_inactive = False
@@ -2869,6 +3173,7 @@ class FanEngine(threading.Thread):
             except (OSError, RuntimeError, ValueError) as exc:
                 self._log(f"{prefix}：{n} 恢复分表开关失败（{exc}）。", "warn")
             rec.pop("applied", None)
+            rec.pop("pending_write", None)
             rec.pop("manual", None)
             rec.pop("manual_gpu", None)
             if keep_backups:
@@ -2878,19 +3183,14 @@ class FanEngine(threading.Thread):
             self._log(f"{prefix}：{n} 已恢复为原曲线。")
 
         rec = tables.get(active_name) if active_name else None
-        applied = _rec_applied(rec) if rec else None
         final_active = None
         active_pop_after = False
         need_resync = False
-        if rec is not None and applied is not None:
+        if _has_override(rec):
             bak = _backup_curve(rec)
             if (
                 bak is not None
-                and active_curve is not None
-                and (
-                    _same_curve(active_curve, applied)
-                    or _partially_matched(active_curve, applied)
-                )
+                and _owns_live_curve(rec, active_curve)
             ):
                 final_active = bak
                 active_pop_after = True
@@ -2898,6 +3198,7 @@ class FanEngine(threading.Thread):
                 if active_curve is not None:
                     rec["backup"] = _make_backup(active_curve, orig_resp.get(active_name, False))
                 rec.pop("applied", None)
+                rec.pop("pending_write", None)
                 rec.pop("manual", None)
                 rec.pop("manual_gpu", None)
                 if keep_backups:
@@ -2922,6 +3223,7 @@ class FanEngine(threading.Thread):
             else:
                 if active_pop_after and rec is not None:
                     rec.pop("applied", None)
+                    rec.pop("pending_write", None)
                     rec.pop("manual", None)
                     rec.pop("manual_gpu", None)
                     if keep_backups:
@@ -2959,6 +3261,9 @@ class FanEngine(threading.Thread):
         tb = self._table or {}
         name = st.get("FAN_TableName")
         if not name:
+            return
+        if self._uses_configs():
+            self._evaluate_config(st, tb, first)
             return
         boost = _sbool(st.get("FanBoostEnable"))
         safety = _sbool(st.get("FAN_SafetyProtect"))
@@ -3171,6 +3476,50 @@ class FanEngine(threading.Thread):
             des["table"] = name
             save_state(self.state, self.state_path)
 
+    def _evaluate_config(self, st, tb, first):
+        source = classify_power(st)
+        name = st["FAN_TableName"]
+        safety = _sbool(st.get("FAN_SafetyProtect"))
+        boost = _sbool(st.get("FanBoostEnable"))
+        allowed = power_allowed(source, self._power_policy())
+        changed = (source, name) != (self._power_kind, self._last_table)
+        resumed = (self._safety and not safety) or (self._last_boost is True and not boost)
+        if changed and not first:
+            self._log(f"当前供电与风扇表：{POWER_LABELS.get(source, source)} · {table_label(name)}。")
+        if self._safety != safety:
+            self._log("固件风扇保护已启动。" if safety else "固件风扇保护已解除。", "warn" if safety else "info")
+        if self._last_boost is not None and self._last_boost != boost:
+            self._log("原厂强冷已启动。" if boost else "原厂强冷已关闭。")
+
+        needs_apply = changed or resumed or allowed != self._gate_allowed
+        self._power_kind, self._last_table = source, name
+        self._safety, self._last_boost, self._gate_allowed = safety, boost, allowed
+        if needs_apply:
+            if self._config_context != (source, name) or resumed:
+                self._config_context = self._config_outcome = None
+            if not first and not safety and not boost:
+                transition = "switch" if changed else "resume"
+                self.cmds.put(("_apply_desired", transition))
+            return
+        if first or safety or boost:
+            return
+
+        live = _curve_duties(tb) if tb and tb.get("Name") == name else None
+        rec = self.state["tables"].get(name) or {}
+        applied = _rec_applied(rec)
+        if (self._config_context == (source, name) and self._config_outcome == "applied"
+                and live is not None and applied is not None and not _same_curve(live, applied)):
+            if self.state["settings"]["auto_reapply"] and allowed:
+                self._config_outcome = "pending"
+                self.cmds.put(("_apply_desired", "auto"))
+                self._log("风扇曲线已被外部修改，正在重新应用已选配置。", "warn")
+            else:
+                rec["backup"] = _make_backup(live, _sbool(tb.get("FanControlRespective")))
+                rec.pop("applied", None)
+                self._config_outcome = "yielded"
+                save_state(self.state, self.state_path)
+                self._log("风扇曲线已被外部修改，本工具已让位。", "warn")
+
     # --------------------------------------------------------------- shutdown
 
     def _shutdown_session(self):
@@ -3197,7 +3546,7 @@ class FanEngine(threading.Thread):
                 pass
 
     def _restore_for_exit(self):
-        has_applied = any(_rec_applied(r) is not None for r in self.state["tables"].values())
+        has_applied = any(_has_override(r) for r in self.state["tables"].values())
         if not has_applied and self._boost_prev is None:
             return
         self._restore_manual_overrides(keep_backups=False, prefix="退出还原")
