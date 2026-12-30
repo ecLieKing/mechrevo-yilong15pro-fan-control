@@ -53,17 +53,14 @@ public partial class CurveEditor : UserControl
     private void Refresh()
     {
         Chart.SetCurve(points, selected, editable);
-        Details.Visibility = selected < 0 ? Visibility.Collapsed : Visibility.Visible;
         if (selected < 0)
         {
+            SelectedDuty.Text = string.Empty;
             AutomationProperties.SetName(Chart, $"{ChannelTitle.Text}曲线");
             return;
         }
 
         var point = points[selected];
-        var cooling = point.DownT == 255 ? "—" : $"{point.DownT} °C";
-        SelectedLevel.Text = $"第 {selected + 1} 档";
-        SelectedTemperatures.Text = $"升温 {point.UpT} °C  ·  降温 {cooling}";
         SelectedDuty.Text = $"{point.Duty}%";
         AutomationProperties.SetName(Chart, $"{ChannelTitle.Text}曲线，第 {selected + 1} 档，转速 {point.Duty}%");
     }

@@ -8,27 +8,16 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="1,0,0,6">
-                <Border x:Name="ChannelMarker" Width="8" Height="8" CornerRadius="4" Margin="0,0,8,0" />
-                <TextBlock x:Name="ChannelTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
-            </StackPanel>
-            <local:CurveChart x:Name="Chart" Grid.Row="1" Height="228" Margin="-5,0,-1,4" />
-            <Border x:Name="Details" Grid.Row="2" BorderBrush="{DynamicResource DividerBrush}"
-                    BorderThickness="0,1,0,0" Padding="1,8,1,0">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="SelectedLevel" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    <TextBlock x:Name="SelectedTemperatures" Grid.Column="1" Style="{DynamicResource SubtleText}"
-                               Margin="12,0,7,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="SelectedDuty" Grid.Column="2" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
-                </Grid>
-            </Border>
+            <DockPanel Margin="1,0,1,6" LastChildFill="False">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="ChannelMarker" Width="8" Height="8" CornerRadius="4" Margin="0,0,8,0" />
+                    <TextBlock x:Name="ChannelTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock x:Name="SelectedDuty" DockPanel.Dock="Right" FontSize="16" FontWeight="SemiBold"
+                           Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" />
+            </DockPanel>
+            <local:CurveChart x:Name="Chart" Grid.Row="1" Height="246" Margin="-5,0,-1,0" />
         </Grid>
     </Border>
 </UserControl>

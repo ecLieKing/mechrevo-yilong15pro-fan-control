@@ -4,7 +4,7 @@
 
 Windows 11 x64 原生风扇控制工具，双击单文件 EXE 即可运行。支持翼龙 15 Pro GM5HG7A 的自定义模式曲线、预设、强冷、三路温度和登录自启动。
 
-[下载 MechrevoFan.exe](https://github.com/ecLieKing/mechrevo-yilong15pro-fan-control/releases/download/v6.0.0/MechrevoFan.exe) · [使用说明](MechrevoFan/README.md) · [开发与发布交接](MechrevoFan/HANDOFF.md)
+[下载 MechrevoFan.exe](https://github.com/ecLieKing/mechrevo-yilong15pro-fan-control/releases/latest/download/MechrevoFan.exe) · [使用说明](MechrevoFan/README.md) · [开发与发布交接](MechrevoFan/HANDOFF.md)
 
 ## 历史版本 v5.0.0
 

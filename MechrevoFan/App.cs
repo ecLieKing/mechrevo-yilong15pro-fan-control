@@ -14,11 +14,12 @@ public static class App
     public static void Main(string[] args)
     {
         var fromLogon = args.Contains(AutoStart.LaunchArgument, StringComparer.OrdinalIgnoreCase);
+        using var showRequested = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\MechrevoFan.ShowWindow");
         using var instance = new Mutex(initiallyOwned: true, @"Local\MechrevoFan", out var ownsInstance);
         if (!ownsInstance)
         {
             if (!fromLogon)
-                MessageBox.Show("风扇控制器已在运行。", "风扇控制器", MessageBoxButton.OK, MessageBoxImage.Information);
+                showRequested.Set();
             return;
         }
 
@@ -28,41 +29,72 @@ public static class App
         var controller = new AppController(new FanControl(() => new AcpiDriver(),
             Path.Combine(Path.GetDirectoryName(storage)!, "fan-ownership.json")), new PresetStore(storage), new AutoStart());
         var window = new MainWindow(controller);
-        if (fromLogon)
-            window.WindowState = WindowState.Minimized;
-        window.Loaded += (_, _) => controller.Start();
-        var closing = false;
-        var confirmed = false;
-        window.Closing += async (_, args) =>
+        app.MainWindow = window;
+        var exiting = false;
+        var confirmingExit = false;
+        using var tray = new TrayIcon(window, ShowWindow, () => _ = ExitAsync());
+        window.Closing += (_, args) =>
         {
-            if (confirmed)
+            if (exiting)
                 return;
-
             args.Cancel = true;
-            if (closing)
+            // Hide after WPF has finished processing WM_CLOSE.
+            window.Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(window.Hide));
+        };
+        app.Startup += (_, _) =>
+        {
+            tray.Show();
+            controller.Start();
+            if (!fromLogon)
+                ShowWindow();
+        };
+
+        var activation = ThreadPool.RegisterWaitForSingleObject(showRequested, (_, _) =>
+            window.Dispatcher.BeginInvoke(new Action(ShowWindow)), null, Timeout.Infinite, executeOnlyOnce: false);
+        try { app.Run(); }
+        finally { activation.Unregister(null); }
+
+        void ShowWindow()
+        {
+            if (exiting)
+                return;
+            window.Show();
+            if (window.WindowState == WindowState.Minimized)
+                window.WindowState = WindowState.Normal;
+            window.Activate();
+        }
+
+        async Task ExitAsync()
+        {
+            if (exiting || confirmingExit)
+                return;
+            if (controller.HasUnsavedEdits && ConfirmExit() != MessageBoxResult.Yes)
                 return;
 
-            if (controller.HasUnsavedEdits && MessageBox.Show(window,
-                    "还有未保存的曲线修改。要退出吗？", "退出风扇控制器",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
-                return;
-
-            closing = true;
-            window.IsEnabled = false;
-            await Dispatcher.Yield();
+            exiting = true;
+            window.Hide();
             try { await controller.DisposeAsync(); }
             catch (Exception ex)
             {
-                MessageBox.Show(window, $"未能确认已交还风扇控制。{ex.Message}", "机械革命风扇控制",
+                MessageBox.Show($"未能确认已交还风扇控制。{ex.Message}", window.Title,
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally
             {
-                confirmed = true;
-                window.Close();
                 app.Shutdown();
             }
-        };
-        app.Run(window);
+        }
+
+        MessageBoxResult ConfirmExit()
+        {
+            confirmingExit = true;
+            try
+            {
+                ShowWindow();
+                return MessageBox.Show(window, "还有未保存的曲线修改。要退出吗？", "退出风扇控制器",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+            }
+            finally { confirmingExit = false; }
+        }
     }
 }

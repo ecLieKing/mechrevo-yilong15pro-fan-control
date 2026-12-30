@@ -72,11 +72,17 @@ public sealed class CurveChart : FrameworkElement
             drawing.DrawText(label, new Point(plot.Left - 8 - label.Width, y - label.Height / 2));
         }
 
+        var labelSize = 10.5;
+        if (points.Count > 1)
+        {
+            var available = plot.Width / points.Count - 2;
+            labelSize *= Math.Min(1, Math.Max(1, available) / Format("100%").Width);
+        }
         for (var i = 0; i < points.Count; i++)
         {
             var x = MapX(i);
             drawing.DrawLine(grid, new Point(x, plot.Top), new Point(x, plot.Bottom));
-            var label = Format((i + 1).ToString(CultureInfo.CurrentUICulture));
+            var label = Format($"{points[i].Duty}%", labelSize, i == selectedPoint ? stroke : null);
             drawing.DrawText(label, new Point(x - label.Width / 2, plot.Bottom + 7));
         }
 
@@ -86,7 +92,7 @@ public sealed class CurveChart : FrameworkElement
         if (points.Count == 0)
             return;
 
-        var axisLabel = Format("温度档");
+        var axisLabel = Format("各档转速");
         drawing.DrawText(axisLabel, new Point(plot.Left + (plot.Width - axisLabel.Width) / 2, plot.Bottom + 23));
         var nodes = Enumerable.Range(0, points.Count).Select(Position).ToArray();
         if (nodes.Length > 1)
@@ -237,12 +243,13 @@ public sealed class CurveChart : FrameworkElement
 
     private Point Position(int index) => new(MapX(index), MapY(points[index].Duty));
 
-    private double MapX(int index) => Plot.Left + (index + 1) * Plot.Width / (points.Count + 1);
+    private double MapX(int index) => Plot.Left + (index + 0.5) * Plot.Width / points.Count;
 
     private double MapY(double speed) => Plot.Bottom - speed * Plot.Height / MaximumSpeed;
 
-    private FormattedText Format(string label) => new(label, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-        AxisTypeface, 10.5, Brush(LabelsProperty), VisualTreeHelper.GetDpi(this).PixelsPerDip);
+    private FormattedText Format(string label, double size = 10.5, Brush? brush = null) => new(label,
+        CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, AxisTypeface, size,
+        brush ?? Brush(LabelsProperty), VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     private Brush Brush(DependencyProperty property) => (Brush)GetValue(property);
     private static DependencyProperty BrushProperty(string name) => DependencyProperty.Register(name,

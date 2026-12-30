@@ -1,14 +1,14 @@
 # MechrevoFan 开发与发布交接
 
-本目录是 Windows 原生 .NET 10 WPF 实现，当前项目版本为 `6.0.0`。目标机为机械革命翼龙 15 Pro GM5HG7A，适配范围为 Windows 11 x64、BIOS `N.1.08MRO16`、EC `1.15` 以及 `AcpiDriver` 中固定的原厂 UWACPI 驱动版本。原 Python 版本可查阅 Git 标签 `v5.0.0`。[项目文件](MechrevoFan.csproj) · [使用说明](README.md)
+本目录是 Windows 原生 .NET 10 WPF 实现，当前项目版本为 `6.0.1`。目标机为机械革命翼龙 15 Pro GM5HG7A，适配范围为 Windows 11 x64、BIOS `N.1.08MRO16`、EC `1.15` 以及 `AcpiDriver` 中固定的原厂 UWACPI 驱动版本。原 Python 版本可查阅 Git 标签 `v5.0.0`。[项目文件](MechrevoFan.csproj) · [使用说明](README.md)
 
 ## 源码分工
 
 | 位置 | 职责 |
 | --- | --- |
-| [App.cs](App.cs)、[app.manifest](app.manifest) | 单实例、WPF 窗口生命周期、关闭时的异步交还，应用按当前调用者权限运行。 |
+| [App.cs](App.cs)、[app.manifest](app.manifest) | 单实例、WPF 窗口生命周期、收进托盘、托盘退出时的异步交还，应用按当前调用者权限运行。 |
 | [AppController.cs](AppController.cs)、[Contracts.cs](Contracts.cs) | 预设选择与草稿、已应用快照、界面状态、定期硬件同步。控制器串行化硬件操作。 |
-| [Desktop](Desktop/) | 两张曲线图、预设列表、温度读数、主题与应用窗口。`CurveChart` 管理图表拖动和键盘交互。 |
+| [Desktop](Desktop/) | 两张曲线图、预设列表、温度读数、主题与应用窗口。托盘菜单使用系统通知图标和与主界面相同的主题色。`CurveChart` 管理图表拖动和键盘交互。 |
 | [Assets](Assets/) | `fan.ico` 用于 EXE 和窗口图标，`fan.png` 用于侧栏。 |
 | [Presets](Presets/) | JSON 存储、版本兼容、温度档位映射、相邻档位的占空比约束。 |
 | [Hardware](Hardware/) | 驱动访问、风扇表事务、固件保护、原厂模式曲线和温度采集。 |
@@ -38,7 +38,7 @@ CPU 显示 EC 的 `0x043E` 温度。GPU 以 Windows D3DKMT 读数为主，按 PC
 
 ## 登录任务
 
-「开机自启动」由用户主动开启。计划任务 `MechrevoFan-<当前 Windows 用户 SID>` 位于任务计划程序库根目录，使用当前账户的交互式登录触发，按 `LeastPrivilege` 运行当前路径下的 EXE，以 `--autostart` 参数最小化启动。移动或重命名 EXE 后，以新位置重新开启可更新任务路径。关闭自启会删除当前账户的任务。[AutoStart.cs](AutoStart.cs)
+「开机自启动」由用户主动开启。计划任务 `MechrevoFan-<当前 Windows 用户 SID>` 位于任务计划程序库根目录，使用当前账户的交互式登录触发，按 `LeastPrivilege` 运行当前路径下的 EXE，以 `--autostart` 参数启动到任务栏通知区域。移动或重命名 EXE 后，以新位置重新开启可更新任务路径。关闭自启会删除当前账户的任务。[AutoStart.cs](AutoStart.cs)
 
 ## 发布与验证
 
@@ -46,7 +46,7 @@ CPU 显示 EC 的 `0x043E` 温度。GPU 以 Windows D3DKMT 读数为主，按 PC
 
 - Windows 桌面验证。检查 EXE 与窗口图标、深浅主题、窄窗、预设行末图标、图表键盘焦点、拖拽、选中档位读数及两路最低转速撤回。验证重命名、删除未应用项和删除已应用项，退出时验证草稿提示。
 - 数据验证。用独立测试用户或备份数据覆盖首次启动、v1 升级、v2 读写、损坏文件和重启后已应用快照。确认保存曲线和应用曲线对应各自的数据更新。
-- 登录验证。在可用测试账户开启和关闭「开机自启动」，检查计划任务的用户、触发条件及带空格的 EXE 路径。确认一次实际重新登录的最小化启动和关闭自启后的行为。移动 EXE 后重新登记并检查任务路径。
+- 登录验证。在可用测试账户开启和关闭「开机自启动」，检查计划任务的用户、触发条件及带空格的 EXE 路径。确认一次实际重新登录的托盘启动和关闭自启后的行为。移动 EXE 后重新登记并检查任务路径。
 - 温度验证。对照 CPU EC 读数及显卡驱动读数，检查核显、独显、独显休眠和驱动不可用时的槽位与 `0 °C` 回退。
 - 直连实机验证。在目标机以保守曲线检查应用、办公／均衡／狂暴与自定义切换、正常退出交还、原厂后台在场和缺席、外部覆写让位及强冷回读。使用模拟寄存器或受控环境覆盖高温和中断写入分支。构建成功仅验证编译与打包，实机读写和登录触发需要分别核对。
 
