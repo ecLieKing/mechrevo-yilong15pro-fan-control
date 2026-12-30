@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>MechrevoFan</AssemblyName>
+    <Version>6.0.0</Version>
+    <Product>机械革命风扇控制</Product>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\fan.ico</ApplicationIcon>
+    <StartupObject>MechrevoFan.App</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\fan.ico;Assets\fan.png" />
+  </ItemGroup>
+</Project>

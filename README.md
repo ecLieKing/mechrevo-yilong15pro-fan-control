@@ -1,4 +1,12 @@
-# 机械革命翼龙 15 Pro Type-C / 电池风扇控制（GM5HG7A）
+# 机械革命风扇控制
+
+## MechrevoFan v6
+
+Windows 11 x64 原生风扇控制工具，双击单文件 EXE 即可运行。支持翼龙 15 Pro GM5HG7A 的自定义模式曲线、预设、强冷、三路温度和登录自启动。
+
+[下载 MechrevoFan.exe](https://github.com/ecLieKing/mechrevo-yilong15pro-fan-control/releases/download/v6.0.0/MechrevoFan.exe) · [使用说明](MechrevoFan/README.md) · [开发与发布交接](MechrevoFan/HANDOFF.md)
+
+## 历史版本 v5.0.0
 
 Windows 风扇控制工具，面向机械革命双显三模机型。Type-C（USB-C PD）供电时，如果原厂风扇调度偏保守并引起高温卡顿，可以通过本工具提高 CPU/GPU 风扇占空比。工具通过原厂 `GCUService` 的本机接口工作，无需管理员权限。Type-C 供电的功耗上限由设备和固件管理。
 

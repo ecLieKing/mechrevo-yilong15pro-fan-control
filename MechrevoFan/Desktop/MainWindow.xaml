@@ -1,0 +1,211 @@
+<Window x:Class="MechrevoFan.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:MechrevoFan.Desktop"
+        Title="机械革命风扇控制" Icon="/Assets/fan.ico" Background="{DynamicResource CanvasBrush}"
+        Width="1120" Height="653" MinWidth="946" MinHeight="518"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Background="{DynamicResource CanvasBrush}" TextElement.FontFamily="{StaticResource InterfaceFont}"
+          TextElement.FontSize="13" TextElement.Foreground="{DynamicResource InkBrush}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="224" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Border Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,0,1,0" Padding="13,18,13,12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid Margin="5,0,4,20">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Image Source="/Assets/fan.png" Width="35" Height="35" Margin="0,0,10,0"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="机械革命" FontSize="16" FontWeight="SemiBold" />
+                        <TextBlock Text="风扇控制" Style="{StaticResource SubtleText}" Margin="0,1,0,0" />
+                    </StackPanel>
+                </Grid>
+                <StackPanel Grid.Row="1" Margin="2,0,2,7">
+                    <TextBlock Text="本地预设" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource MutedBrush}" Margin="7,0,0,7" />
+                    <Button x:Name="CreateButton" Click="Create_Click" Style="{StaticResource AddPresetButton}" AutomationProperties.Name="新建预设">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE710;" FontFamily="{StaticResource IconFont}" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"
+                                       Foreground="{DynamicResource AccentBrush}" />
+                            <AccessText Text="新建预设" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <ListBox x:Name="PresetList" Grid.Row="2" Background="Transparent" BorderThickness="0" Padding="1"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="本地预设列表"
+                         KeyboardNavigation.TabNavigation="Continue"
+                         SelectionChanged="PresetList_SelectionChanged" PreviewKeyDown="PresetList_PreviewKeyDown">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="20" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="&#xE8A5;" FontFamily="{StaticResource IconFont}" Foreground="{DynamicResource MutedBrush}"
+                                           FontSize="12" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{Binding Name}" ToolTip="{Binding Name}"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                <Button Grid.Column="2" Style="{StaticResource RowActionButton}" Click="Rename_Click"
+                                        ToolTip="重命名" AutomationProperties.Name="{Binding Name, StringFormat='重命名 {0}'}">
+                                    <TextBlock Text="&#xE70F;" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                </Button>
+                                <Button Grid.Column="3" Style="{StaticResource DeleteActionButton}" Click="Delete_Click"
+                                        ToolTip="删除" AutomationProperties.Name="{Binding Name, StringFormat='删除 {0}'}">
+                                    <TextBlock Text="&#xE74D;" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                </Button>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource DividerBrush}" Margin="2,8,2,0" Padding="0,7,0,0">
+                    <ToggleButton x:Name="AutoStartSwitch" Content="开机自启动" Style="{StaticResource StartupToggle}"
+                                  Checked="AutoStart_Changed" Unchecked="AutoStart_Changed" AutomationProperties.Name="开机自启动"
+                                  ToolTip="登录 Windows 后最小化启动风扇控制。" />
+                </Border>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Column="1" Margin="22,17,22,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <Grid Margin="0,0,0,13">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,15,0">
+                    <Grid HorizontalAlignment="Left">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="PresetTitle" Text="风扇控制" FontSize="29" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <Border x:Name="DirtyBadge" Grid.Column="1" VerticalAlignment="Center" Margin="9,0,0,0" Padding="7,3"
+                                CornerRadius="5" Background="{DynamicResource NoticeBackgroundBrush}" Visibility="Collapsed">
+                            <TextBlock Text="未保存" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource NoticeInkBrush}" />
+                        </Border>
+                    </Grid>
+                    <Grid Margin="1,3,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="ConnectionMarker" Width="7" Height="7" Fill="{DynamicResource MutedBrush}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ConnectionText" Grid.Column="1" Text="检查设备" Style="{StaticResource SubtleText}" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+                    </Grid>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="0,5,0,0">
+                    <Button x:Name="CopyButton" Click="Copy_Click" Margin="0,0,8,0" AutomationProperties.Name="复制曲线">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8C8;" FontFamily="{StaticResource IconFont}" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0" />
+                            <AccessText Text="复制曲线" />
+                            <TextBlock Text="&#xE70D;" FontFamily="{StaticResource IconFont}" FontSize="9" VerticalAlignment="Center" Margin="7,0,0,0" />
+                        </StackPanel>
+                    </Button>
+                    <ToggleButton x:Name="BoostSwitch" Style="{StaticResource BoostButton}"
+                                  Checked="Boost_Changed" Unchecked="Boost_Changed"
+                                  ToolTip="强冷" AutomationProperties.Name="强冷">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="❄" FontFamily="Segoe UI Symbol" VerticalAlignment="Center" Margin="0,0,5,0"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}" />
+                            <AccessText Text="强冷" />
+                        </StackPanel>
+                    </ToggleButton>
+                </StackPanel>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                          Focusable="False" Margin="0,0,0,12">
+                <StackPanel Margin="0,0,0,5">
+                    <Grid Margin="0,0,0,15">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <local:TemperatureCard x:Name="CpuTemperatureCard" />
+                        <local:TemperatureCard x:Name="Gpu0TemperatureCard" Grid.Column="2" />
+                        <local:TemperatureCard x:Name="Gpu1TemperatureCard" Grid.Column="4" />
+                    </Grid>
+                    <StackPanel x:Name="CurveWorkspace">
+                        <Grid Margin="0,0,0,8">
+                            <TextBlock Text="风扇曲线" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button x:Name="UndoMinimumButton" Content="撤回" Click="UndoMinimum_Click"
+                                        Style="{StaticResource CompactButton}" Margin="0,0,6,0" Visibility="Collapsed"
+                                        AutomationProperties.Name="撤回最低转速" />
+                                <Button x:Name="MinimumButton" Content="最低转速" Click="Minimum_Click" Style="{StaticResource CompactButton}" />
+                            </StackPanel>
+                        </Grid>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <local:CurveEditor x:Name="CpuEditor" />
+                            <local:CurveEditor x:Name="GpuEditor" Grid.Column="2" />
+                        </Grid>
+                        <TextBlock Text="拖动节点调速，← → 选档，↑ ↓ 调速。"
+                                   Style="{StaticResource SubtleText}" Margin="1,8,0,0" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Border x:Name="EmptyWorkspace" Style="{StaticResource Card}" Padding="26" MinHeight="210" Visibility="Collapsed">
+                        <TextBlock x:Name="EmptyMessage" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource MutedBrush}" />
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Border Grid.Row="2" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,0" Padding="0,9,0,12" MinHeight="55">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="1,0,14,0">
+                        <TextBlock x:Name="OperationStatus" Style="{StaticResource SubtleText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                        <TextBlock x:Name="AppliedText" Style="{StaticResource SubtleText}" Margin="0,2,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
+                        <TextBlock x:Name="OperationError" Foreground="{DynamicResource ErrorBrush}" FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                                   AutomationProperties.LiveSetting="Assertive" />
+                        <TextBlock x:Name="StartupError" Foreground="{DynamicResource ErrorBrush}" FontSize="12" Margin="0,2,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                                   AutomationProperties.LiveSetting="Assertive" />
+                        <ProgressBar x:Name="OperationProgress" Height="3" Width="74" HorizontalAlignment="Left" Margin="0,5,0,0"
+                                     Foreground="{DynamicResource AccentBrush}" Visibility="Collapsed" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="SaveButton" Content="保存预设" Click="Save_Click" Margin="0,0,9,0" />
+                        <Button x:Name="ApplyButton" Content="应用预设" Click="Apply_Click" Style="{StaticResource PrimaryButton}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>
